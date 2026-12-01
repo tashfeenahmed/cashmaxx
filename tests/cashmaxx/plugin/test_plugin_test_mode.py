@@ -170,6 +170,7 @@ def test_test_setup_writes_an_isolated_local_model_install(tmp_path: Path,
     assert "playwright" in config.tools.mcp_servers  # the agent's own browser
     assert config.cashmaxx is not None and config.cashmaxx.agent_token
     assert (result.workspace / "HEARTBEAT.md").exists()
+    assert (result.workspace / "skills" / "cashmaxx-browser" / "SKILL.md").exists()
     assert result.nanobot_config.stat().st_mode & 0o077 == 0
     assert not (tmp_path / "home" / ".cashmaxx").exists()
     # re-running keeps working (same folder)

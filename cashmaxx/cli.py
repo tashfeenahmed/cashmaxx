@@ -159,8 +159,8 @@ def test_setup(
         "Test install ready (fake wallet, simulated buyers, simulated email and posts).",
         "  Browser:   " + ("on: the agent browses and can make accounts on REAL sites"
                            if browser else "off"),
-        "  Inbox:     " + ("AgentMail (real)" if opts.agentmail_api_key
-                           else "none: sign-ups cannot be confirmed"),
+        "  Inbox:     " + ("AgentMail (your key)" if opts.agentmail_api_key
+                           else "the agent signs itself up at AgentMail (receive-only)"),
         f"  Folder:    {result.root}",
         f"  Model:     {model} at {api_base}",
         f"  Owner PIN: {result.pin}",
