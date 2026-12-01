@@ -153,18 +153,21 @@ def test_test_setup_writes_an_isolated_local_model_install(tmp_path: Path,
     root = tmp_path / "t"
     result = setup_test_env(TestSetupOptions(
         api_base="http://127.0.0.1:8098/v1/", model="cashmaxx-gemma", root=root,
-        heartbeat_minutes=5, pin="123456", output_usd_per_mtok=Decimal("0.5")))
+        heartbeat_minutes=5, pin="123456", output_usd_per_mtok=Decimal("0.5"),
+        agentmail_api_key="am_test"))
     assert result.pin == "123456"
     guard = load_guard_config(result.guard_config)
     s = guard.settings
     assert s.network == "fake" and s.simulate_market and s.earning_methods == {"digital_products"}
     assert s.local_compute_output_usd_per_mtok == Decimal("0.5")
     assert guard.telegram.bot_token == "" and guard.openrouter_api_key == ""
+    assert guard.integrations["agentmail"].fields["apiKey"] == "am_test"
     config = load_config(result.nanobot_config)
     d = config.agents.defaults
     assert (d.provider, d.model, d.context_window_tokens) == ("custom", "cashmaxx-gemma", 65536)
     assert config.providers.custom.api_base == "http://127.0.0.1:8098/v1"
     assert config.gateway.heartbeat.interval_s == 300
+    assert "playwright" in config.tools.mcp_servers  # the agent's own browser
     assert config.cashmaxx is not None and config.cashmaxx.agent_token
     assert (result.workspace / "HEARTBEAT.md").exists()
     assert result.nanobot_config.stat().st_mode & 0o077 == 0
@@ -183,3 +186,15 @@ def test_test_setup_rejects_bad_input(tmp_path: Path, monkeypatch: pytest.Monkey
     with pytest.raises(ValueError, match="heartbeat"):
         setup_test_env(TestSetupOptions(api_base="http://h/v1", model="m", root=tmp_path,
                                         heartbeat_minutes=0))
+
+
+def test_transcripts_are_saved_outside_the_workspace(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    ws = tmp_path / "workspace"
+    ws.mkdir(exist_ok=True)
+    plugin.save_transcript(ws, datetime(2026, 12, 1, 17, 0, tzinfo=UTC), MESSAGES)
+    saved = tmp_path / "transcripts" / "heartbeat-20261201T170000Z.json"
+    assert json.loads(saved.read_text())[1]["tool_calls"][0]["function"]["name"] == "cashmaxx_ledger"
+    assert saved.stat().st_mode & 0o077 == 0
+    plugin.save_transcript(None, datetime.now(UTC), MESSAGES)  # no workspace: nothing, no error

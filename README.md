@@ -240,7 +240,7 @@ Open **http://127.0.0.1:8765** → **Settings → Cashmaxx**. Check on it any ti
 </p>
 
 > [!TIP]
-> To test with a local model and no questions asked, run `cashmaxx test-setup --api-base http://<host>:<port>/v1 --model <name>`. It builds a separate install with a simulated wallet, simulated buyers and simulated email and posts, prices the local model's tokens as a compute cost, and scores every heartbeat (`cashmaxx report`). See "Test mode" in [ARCHITECTURE.md](./docs/cashmaxx/ARCHITECTURE.md).
+> To test with a local model and no questions asked, run `cashmaxx test-setup --api-base http://<host>:<port>/v1 --model <name>`. It builds a separate install with a simulated wallet, simulated buyers and simulated email and posts, prices the local model's tokens as a compute cost, and scores every heartbeat (`cashmaxx report`). The agent also gets its own browser; set `AGENTMAIL_API_KEY` to give it a real inbox so it can make accounts on real sites, within each site's terms. See "Test mode" in [ARCHITECTURE.md](./docs/cashmaxx/ARCHITECTURE.md).
 
 > Pick the **`fake`** network during onboarding to try everything with a simulated wallet that moves no real money. Move to `base-sepolia` (free test USDC) next, and to `base` (real USDC) last.
 

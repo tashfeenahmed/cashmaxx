@@ -96,6 +96,19 @@ CREATE TABLE IF NOT EXISTS outbound (
     ref TEXT
 );
 CREATE INDEX IF NOT EXISTS outbound_channel_ts ON outbound(channel, ts);
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    site TEXT NOT NULL,
+    username TEXT NOT NULL,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('creating', 'active', 'blocked', 'failed', 'closed')),
+    note TEXT,
+    updated_ts TEXT NOT NULL,
+    secret_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS accounts_site ON accounts(site);
 """
 
 
@@ -613,6 +626,76 @@ class Store:
                 " AND status IN ('pending', 'sent')",
                 (channel, iso(since)),
             ).fetchone()
+            return int(row[0])
+
+        return await self._run(fn)
+
+    # --- accounts (sign-ups the agent made; secrets never leave through the listing) -----------
+    async def add_account(self, *, ts: datetime, site: str, username: str, email: str,
+                          purpose: str, secret: dict[str, str]) -> str:
+        account_id = new_id("acct")
+
+        def fn(c: sqlite3.Connection) -> None:
+            c.execute(
+                "INSERT INTO accounts (id, ts, site, username, email, purpose, status, note,"
+                " updated_ts, secret_json) VALUES (?, ?, ?, ?, ?, ?, 'creating', NULL, ?, ?)",
+                (account_id, iso(ts), site, username, email, purpose, iso(ts),
+                 json.dumps(secret)),
+            )
+
+        await self._run(fn)
+        return account_id
+
+    async def accounts(self, site: str | None = None) -> list[dict[str, Any]]:
+        def fn(c: sqlite3.Connection) -> list[dict[str, Any]]:
+            sql = ("SELECT id, ts, site, username, email, purpose, status, note, updated_ts,"
+                   " secret_json FROM accounts")
+            args: tuple[Any, ...] = ()
+            if site is not None:
+                sql += " WHERE site = ?"
+                args = (site,)
+            rows = c.execute(sql + " ORDER BY ts", args).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = {k: r[k] for k in r.keys() if k != "secret_json"}
+                item["has_totp"] = bool(json.loads(r["secret_json"]).get("totp"))
+                out.append(item)
+            return out
+
+        return await self._run(fn)
+
+    async def account_secret(self, account_id: str) -> dict[str, str] | None:
+        def fn(c: sqlite3.Connection) -> dict[str, str] | None:
+            row = c.execute("SELECT secret_json FROM accounts WHERE id = ?",
+                            (account_id,)).fetchone()
+            return dict(json.loads(row[0])) if row else None
+
+        return await self._run(fn)
+
+    async def update_account(self, account_id: str, *, ts: datetime, status: str | None = None,
+                             note: str | None = None,
+                             secret: dict[str, str] | None = None) -> bool:
+        def fn(c: sqlite3.Connection) -> bool:
+            sets, args = ["updated_ts = ?"], [iso(ts)]
+            if status is not None:
+                sets.append("status = ?")
+                args.append(status)
+            if note is not None:
+                sets.append("note = ?")
+                args.append(note)
+            if secret is not None:
+                sets.append("secret_json = ?")
+                args.append(json.dumps(secret))
+            cur = c.execute(f"UPDATE accounts SET {', '.join(sets)} WHERE id = ?",
+                            (*args, account_id))
+            return cur.rowcount > 0
+
+        return await self._run(fn)
+
+    async def count_accounts(self, since: datetime | None = None) -> int:
+        def fn(c: sqlite3.Connection) -> int:
+            row = c.execute("SELECT COUNT(*) FROM accounts WHERE ts >= ?",
+                            (iso(since) if since else "",)).fetchone()
             return int(row[0])
 
         return await self._run(fn)

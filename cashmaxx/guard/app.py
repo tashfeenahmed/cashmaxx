@@ -32,6 +32,7 @@ from cashmaxx.config import (
     save_guard_config,
 )
 from cashmaxx.guard import ledger, public
+from cashmaxx.guard.accounts import AccountsService
 from cashmaxx.guard.auth import OwnerSessions, RateLimiter, check_agent_token, verify_pin
 from cashmaxx.guard.compute import ComputeManager, OpenRouterClient
 from cashmaxx.guard.errors import ApiError
@@ -107,6 +108,7 @@ class Guard:
         self.bot: TelegramBot | None = None  # set when the guard runs its own bot (not in tests)
         self.running = False
         self.integrations = IntegrationsService(self, integration_deps)
+        self.accounts = AccountsService(self, self.integrations)
         # Test mode (network "fake"): simulated buyers; active while settings.simulate_market.
         self.market: SimulatedMarket | None = (
             SimulatedMarket(self) if self.network == "fake" else None)
@@ -1001,9 +1003,52 @@ async def public_pnl_html(request: web.Request) -> web.Response:
     return web.Response(text=public.render_pnl_html(data), content_type="text/html")
 
 
+# --- identity and accounts ------------------------------------------------------------------
+@requires("agent", "owner")
+async def get_identity(request: web.Request) -> web.Response:
+    return web.json_response({"identity": await request.app[GUARD_KEY].accounts.identity()})
+
+
+@requires("agent", "owner")
+async def set_identity(request: web.Request) -> web.Response:
+    guard = request.app[GUARD_KEY]
+    return web.json_response(
+        await guard.accounts.set_identity(await _body(request), _scope(request)))
+
+
+@requires("agent", "owner")
+async def list_accounts(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[GUARD_KEY].accounts.listing())
+
+
+@requires("agent", "owner")
+async def check_account_site(request: web.Request) -> web.Response:
+    return web.json_response(
+        await request.app[GUARD_KEY].accounts.check(request.query.get("site", "")))
+
+
+@requires("agent")
+async def create_account(request: web.Request) -> web.Response:
+    guard = request.app[GUARD_KEY]
+    return web.json_response(await guard.accounts.create(await _body(request)))
+
+
+@requires("agent", "owner")
+async def update_account(request: web.Request) -> web.Response:
+    guard = request.app[GUARD_KEY]
+    return web.json_response(await guard.accounts.update(request.match_info["account_id"],
+                                                         await _body(request)))
+
+
+@requires("agent")
+async def account_login(request: web.Request) -> web.Response:
+    guard = request.app[GUARD_KEY]
+    return web.json_response(await guard.accounts.login(request.match_info["account_id"]))
+
+
 # --- local compute and heartbeat scorecards ---------------------------------------------------
 MAX_TOKENS_PER_REPORT = 10**10
-REFUSAL_EVENTS = frozenset({"email_refused", "social_refused"})
+REFUSAL_EVENTS = frozenset({"email_refused", "social_refused", "account_refused"})
 
 
 def _count(data: dict[str, Any], key: str, *, maximum: int = 10**6) -> int:
@@ -1182,6 +1227,13 @@ def create_app(
     app.router.add_post("/compute/usage", compute_usage)
     app.router.add_post("/runs/heartbeat", record_run)
     app.router.add_get("/runs", list_runs)
+    app.router.add_get("/identity", get_identity)
+    app.router.add_post("/identity", set_identity)
+    app.router.add_get("/accounts", list_accounts)
+    app.router.add_get("/accounts/check", check_account_site)
+    app.router.add_post("/accounts", create_account)
+    app.router.add_post("/accounts/{account_id}", update_account)
+    app.router.add_get("/accounts/{account_id}/login", account_login)
     app.router.add_get("/approvals", list_approvals)
     app.router.add_post("/approvals/{approval_id}/approve", approve)
     app.router.add_post("/approvals/{approval_id}/deny", deny)

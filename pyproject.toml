@@ -144,6 +144,8 @@ cashmaxx_email_inbox = "cashmaxx.plugin.tools:EmailInboxTool"
 cashmaxx_email_read = "cashmaxx.plugin.tools:EmailReadTool"
 cashmaxx_social_post = "cashmaxx.plugin.tools:SocialPostTool"
 cashmaxx_expose = "cashmaxx.plugin.tools:ExposeTool"
+cashmaxx_identity = "cashmaxx.plugin.tools:IdentityTool"
+cashmaxx_account = "cashmaxx.plugin.tools:AccountTool"
 
 [build-system]
 requires = ["hatchling"]

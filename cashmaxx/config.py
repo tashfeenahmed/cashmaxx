@@ -83,6 +83,10 @@ class CashmaxxSettings(Base):
     email_warmup: bool = True  # Gmail only: ramp the daily cap over the first 4 weeks
     social_daily_cap: int = Field(default=3, ge=0, le=100)
     hosting_enabled: bool = False
+    # Accounts the agent signs up for by itself in its browser (see cashmaxx/accounts_policy.py
+    # for the sites it may not use). The owner is told about each one; 0 turns sign-ups off.
+    account_daily_cap: int = Field(default=3, ge=0, le=20)
+    account_total_cap: int = Field(default=25, ge=0, le=200)
     # Shadow price for model calls that OpenRouter does not bill (a local model, or a provider
     # the guard cannot poll). The agent reports token counts; the guard prices them and books a
     # ``compute`` cost, so the P&L is not flattered by "free" compute. USD per million tokens.

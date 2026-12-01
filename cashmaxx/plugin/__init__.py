@@ -205,6 +205,29 @@ def heartbeat_turn_budget(agent_loop: Any, config: Any) -> Generator[None]:
         _send_scorecard(agent_loop, config, start, cap)
 
 
+TRANSCRIPTS_DIR = "transcripts"
+MAX_TRANSCRIPTS = 500
+
+
+def save_transcript(workspace: Path | None, started: datetime, messages: list[Any]) -> None:
+    """Keep each heartbeat's full chat next to the workspace (not in it: the agent cannot read
+    it back), because the next heartbeat clears the session. Best effort; never raises."""
+    if workspace is None or not messages:
+        return
+    try:
+        folder = workspace.parent / TRANSCRIPTS_DIR
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / f"heartbeat-{started:%Y%m%dT%H%M%SZ}.json"
+        path.write_text(json.dumps(messages, default=str, ensure_ascii=False, indent=1),
+                        encoding="utf-8")
+        path.chmod(0o600)
+        old = sorted(folder.glob("heartbeat-*.json"))[:-MAX_TRANSCRIPTS]
+        for stale in old:
+            stale.unlink(missing_ok=True)
+    except Exception as exc:
+        logger.warning("cashmaxx: transcript not saved: {}", exc)
+
+
 def _workspace(config: Any) -> Path | None:
     path = getattr(config, "workspace_path", None)
     return path if isinstance(path, Path) else state.workspace
@@ -235,6 +258,7 @@ def _send_scorecard(agent_loop: Any, config: Any, start: Any, cap: int) -> None:
         from cashmaxx.plugin.scorecard import HEARTBEAT_SESSION, build_payload, experiments_digest
 
         session = agent_loop.sessions.get_or_create(HEARTBEAT_SESSION)
+        save_transcript(_workspace(config), start.started_at, list(session.messages))
         snap = meter.snapshot()
         payload = build_payload(
             start, messages=list(session.messages), cap=cap,

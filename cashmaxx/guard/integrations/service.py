@@ -281,6 +281,38 @@ class IntegrationsService:
                            "no email provider is connected; the owner chooses one in settings")
         return self._email_provider_for(name, vals)
 
+    def _read_provider(self) -> EmailProvider:
+        """Reading mail. In test mode a connected AgentMail inbox is still read for real, so
+        the agent can confirm the sign-ups it makes; sending stays simulated."""
+        if self._simulated():
+            vals = self._values("agentmail")
+            if vals is not None:
+                return self._email_provider_for("agentmail", vals)
+        return self._email_provider()
+
+    async def identity_inbox(self, username: str, display_name: str) -> str:
+        """The agent's own address for sign-ups: its AgentMail inbox (created with the name the
+        agent chose when there is none yet), or a simulated address in test mode."""
+        vals = self._values("agentmail")
+        if vals is not None:
+            provider = AgentMailProvider(vals["apiKey"], vals.get("inboxId", ""),
+                                         transport=self.deps.http_transport,
+                                         on_inbox_created=self._save_inbox)
+            try:
+                return await provider.ensure_inbox(username, display_name)
+            except (EmailError, httpx.HTTPError) as exc:
+                raise ApiError(502, "email_failed", self._redact(str(exc))) from exc
+        if self._simulated():
+            from cashmaxx.guard.market import EMAIL_DOMAIN
+
+            return f"{username}@{EMAIL_DOMAIN}"
+        if self.host.settings.email_provider == "gmail":
+            gmail = self._values("gmail")
+            if gmail is not None:
+                return gmail["address"]
+        raise ApiError(409, "email_not_connected",
+                       "sign-ups need an inbox: the owner must connect AgentMail")
+
     def email_cap(self) -> tuple[int, dict[str, Any] | None]:
         s = self.host.settings
         cap = s.email_daily_cap
@@ -413,7 +445,7 @@ class IntegrationsService:
         await self.host.event("agent", f"{channel}_refused", {"reason": reason, **data})
 
     async def email_inbox(self, *, unread_only: bool, limit: int) -> dict[str, Any]:
-        provider = self._email_provider()
+        provider = self._read_provider()
         try:
             messages = await provider.inbox(unread_only=unread_only, limit=limit)
         except (EmailError, httpx.HTTPError) as exc:
@@ -423,7 +455,7 @@ class IntegrationsService:
     async def email_message(self, message_id: str) -> dict[str, Any]:
         if not MESSAGE_ID_RE.match(message_id):
             raise ApiError(422, "invalid", "bad message id")
-        provider = self._email_provider()
+        provider = self._read_provider()
         try:
             message = await provider.message(message_id)
         except (EmailError, httpx.HTTPError) as exc:
