@@ -146,6 +146,17 @@ class GuardClient:
             "POST", "/ledger/cost", json={"amount_usd": amount_usd, "category": category, "note": note}
         )
 
+    async def report_compute_usage(self, payload: JSON) -> JSON:
+        """Token counts of model calls the guard cannot poll (it prices them)."""
+        return await self._request("POST", "/compute/usage", json=payload)
+
+    async def record_run(self, payload: JSON) -> JSON:
+        """One heartbeat's facts; the guard adds money and refusals and scores it."""
+        return await self._request("POST", "/runs/heartbeat", json=payload)
+
+    async def runs(self, since: str | None = None) -> JSON:
+        return await self._request("GET", "/runs", params={"since": since} if since else None)
+
     async def create_product(self, *, name: str, description: str, price_usd: str) -> JSON:
         return await self._request(
             "POST",

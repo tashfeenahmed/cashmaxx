@@ -18,6 +18,7 @@ from loguru import logger
 from cashmaxx.config import CashmaxxSettings
 from cashmaxx.guard import ledger
 from cashmaxx.guard.compute import ComputeManager
+from cashmaxx.guard.market import SimulatedMarket
 from cashmaxx.guard.store import Actor, Store
 from cashmaxx.guard.stripe_client import StripeClient
 from cashmaxx.guard.wallet import WalletBackend
@@ -36,6 +37,7 @@ class WatchHost(Protocol):
     wallet: WalletBackend
     stripe: StripeClient | None
     compute: ComputeManager
+    market: SimulatedMarket | None
 
     @property
     def settings(self) -> CashmaxxSettings: ...
@@ -105,6 +107,11 @@ class Watchers:
             await store.kv_set(KV_STRIPE, str(cursor))
         return recorded
 
+    async def sim_market(self) -> int:
+        """Test mode only: simulated buyers (see ``cashmaxx.guard.market``)."""
+        market = self.host.market
+        return await market.tick() if market is not None else 0
+
     async def expire_approvals(self) -> int:
         stale = await self.host.store.pending_approvals_before(self.host.now() - APPROVAL_TTL)
         for approval in stale:
@@ -137,6 +144,7 @@ class Watchers:
     # --- loop ---------------------------------------------------------------------------------
     async def run_once(self) -> dict[str, Any]:
         steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = [
+            ("sim_market", self.sim_market),
             ("incoming_usdc", self.incoming_usdc),
             ("stripe_sales", self.stripe_sales),
             ("compute", self.host.compute.run_once),
@@ -154,7 +162,7 @@ class Watchers:
                 errors[name] = str(exc)[:300]
         compute: dict[str, Any] = results.get("compute") or {}
         did_something = bool(
-            any(results.get(k) for k in ("incoming_usdc", "stripe_sales", "expired_approvals",
+            any(results.get(k) for k in ("sim_market", "incoming_usdc", "stripe_sales", "expired_approvals",
                                          "loss_stop", "daily_summary"))
             or compute.get("recorded_usd") not in (None, "0.00")
             or compute.get("reimbursement")

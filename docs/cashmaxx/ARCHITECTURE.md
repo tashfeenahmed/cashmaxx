@@ -115,6 +115,11 @@ class CashmaxxSettings(BaseModel):   # camelCase aliases on disk, like nanobot's
     reimburse_interval_hours: int = 24
     public_pnl: bool = False
     frozen: bool = False                   # kill switch state (only the owner can clear it)
+    local_compute_input_usd_per_mtok: Decimal = 0.10   # shadow price, calls OpenRouter does not bill
+    local_compute_output_usd_per_mtok: Decimal = 0.40
+    simulate_market: bool = False          # test mode, network "fake" only (see "Test mode")
+    sim_market_seed: int = 7
+    sim_market_demand: Decimal = 1
 ```
 
 `GuardConfig` = `settings` + secrets: `agent_token_hash`, `owner_pin_hash`, `cdp: {api_key_id, api_key_secret,
@@ -168,6 +173,9 @@ Amounts are decimal strings (`"1.50"`), times are ISO-8601 UTC, and every error 
 | `POST /x402/fetch` | agent | `{url, method, body?, max_usd, purpose}` → guard makes the request, pays up to `max_usd` via policy, and returns `{status, http_status, body_text, paid_usd, payment_id}` |
 | `GET /ledger?window=7d|30d|all` | agent, owner | `{income, costs, net, by_category, entries[]}` |
 | `POST /ledger/cost` | agent | agent-reported costs only (e.g. domain bought by the owner). Marked `source=agent_reported` |
+| `POST /compute/usage` | agent | `{batch_id, model, calls, input_tokens, output_tokens}` for model calls OpenRouter does not bill (a local model). The guard prices them with `localComputeInputUsdPerMtok` / `localComputeOutputUsdPerMtok` and books a `compute` cost, `source=local_model`, `verified=0`. A repeated `batch_id` is not booked twice |
+| `POST /runs/heartbeat` | agent | one heartbeat's facts (rounds, cap, tool counts, repeats, tool errors, `experiments_updated`, report, tokens). The guard adds money in/out and its refusals since `started_at`, scores it (`cashmaxx/guard/scorecard.py`) and stores a `heartbeat_run` event |
+| `GET /runs?since=` | agent, owner | stored scorecards plus a summary (`cashmaxx report`) |
 | `GET /approvals?status=pending` | agent (read-only), owner | list |
 | `POST /approvals/{id}/approve` | **owner** | executes the payment after re-checking policy |
 | `POST /approvals/{id}/deny` | **owner** | |
@@ -222,6 +230,8 @@ A `pending` result tells the model: "Waiting for owner approval (id …). Do oth
    `cashmaxx.plugin.webui_routes`.
 5. `webui/src`: a sidebar entry and route to `webui/src/cashmaxx/` pages (Wallet & P&L, Approvals,
    Cashmaxx settings).
+6. `nanobot/llm_usage/__init__.py`: `add_llm_call_listener()`; `record_llm_call` also passes each call
+   to the listeners (fail-open). Cashmaxx's compute meter uses it to price local-model calls.
 
 ## WebUI (`webui/src/cashmaxx/`)
 
@@ -233,6 +243,30 @@ A `pending` result tells the model: "Waiting for owner approval (id …). Do oth
 - **Settings:** every `CashmaxxSettings` field, grouped as Budget, Approvals, Safety rules, Earning methods,
   Compute payments, and Public P&L. Saving needs the owner PIN.
 - The UI follows the existing settings components, i18n pattern and Tailwind tokens.
+
+## Test mode (`cashmaxx test-setup`)
+
+A separate, non-interactive install for runs on a local model, in its own folder (default
+`~/.cashmaxx-test`): `guard/guard.json` (network `fake`, `simulateMarket: true`, no keys, no
+Telegram), `nanobot/config.json` (provider `custom` at `--api-base`, model, context window, short
+heartbeat) and `workspace/`. The owner's real `~/.nanobot` and `~/.cashmaxx` are not touched.
+
+- **Shadow compute price.** Every model call goes through the compute meter
+  (`cashmaxx/plugin/compute_meter.py`). Calls to providers other than OpenRouter are reported to
+  `POST /compute/usage` at least once a minute and at the end of each heartbeat, so a "free" local
+  model still shows up as a cost in the P&L.
+- **Simulated market** (`cashmaxx/guard/market.py`, fake network only). `POST /stripe/product`
+  returns a fake payment link; email and social posts are accepted and logged, never sent, and
+  still count toward the daily caps. A post or email that carries a product's link (or, at half
+  weight, its name) counts as promotion. On each watcher tick, simulated buyers purchase at a
+  Poisson rate that falls with price and is close to zero without promotion. Sales are booked as
+  `sale_stripe`, `source=sim_market`, `verified=0`. Seeded, so a run repeats.
+- **Scorecards.** When a heartbeat ends, the plugin reads the run from its session and posts it to
+  `POST /runs/heartbeat`. `cashmaxx report [--since 24h] [--export DIR]` prints one line per run
+  and the totals; `--export` writes `runs.json`, `ledger.json`, `events.json` and `report.txt`.
+  Score: 100 minus penalties for no tool calls (40), `experiments.md` not updated (20), hitting the
+  round cap (15), repeated identical calls (5 each, max 25), tool errors past the first (5 each,
+  max 20), an empty report (10) and guard refusals (10 each, max 30).
 
 ## Testing
 

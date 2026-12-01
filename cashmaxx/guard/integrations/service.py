@@ -259,7 +259,21 @@ class IntegrationsService:
         await self.host.mutate_config(lambda c: registry.set_field(c, spec, "inboxId", inbox_id))
         await self.host.event("guard", "agentmail_inbox_created", {"inbox_id": inbox_id})
 
+    def _simulated(self) -> bool:
+        """Test mode: outbound email and posts are simulated, nothing leaves the machine."""
+        s = self.host.settings
+        return s.network == "fake" and s.simulate_market
+
+    async def _promote(self, channel: str, text: str, recipients: int = 1) -> None:
+        market = getattr(self.host, "market", None)
+        if market is not None:
+            await market.note_promotion(channel, text, recipients=recipients)
+
     def _email_provider(self) -> EmailProvider:
+        if self._simulated():
+            from cashmaxx.guard.market import SimulatedEmailProvider
+
+            return SimulatedEmailProvider()
         name = self.host.settings.email_provider
         vals = self._values(name) if name != "none" else None
         if vals is None:
@@ -291,9 +305,13 @@ class IntegrationsService:
         address: str | None = None
         if vals is not None:
             address = vals.get("address") or vals.get("inboxId") or None
+        provider: str = s.email_provider
+        if self._simulated():
+            provider, address = "simulated", self._email_provider().address
         cap, warmup = self.email_cap()
         sent = await self._used_today("email")
-        return {"provider": s.email_provider, "address": address, "connected": vals is not None,
+        return {"provider": provider, "address": address,
+                "connected": vals is not None or self._simulated(),
                 "sent_today": sent, "cap_today": cap, "remaining_today": max(0, cap - sent),
                 "warmup": warmup}
 
@@ -377,6 +395,8 @@ class IntegrationsService:
         await self.host.event("agent", "email_sent", {
             "provider": provider.name, "to": to, "recipients": len(to),
             "subject": subject[:200], "message_id": message_id})
+        if self._simulated():
+            await self._promote("email", "\n".join([subject, text, html or ""]), len(to))
         cap, _ = self.email_cap()
         used = await self._used_today("email")
         return {"status": "sent", "message_id": message_id,
@@ -442,7 +462,8 @@ class IntegrationsService:
         if self.host.settings.frozen:
             await self._refuse("social", "frozen", {"platform": platform})
             raise ApiError(423, "frozen", "the guard is frozen; nothing is posted")
-        vals = self._values(platform)
+        simulated = self._simulated()
+        vals = {} if simulated else self._values(platform)
         if vals is None:
             raise ApiError(409, "social_not_connected", f"{platform} is not connected")
 
@@ -467,9 +488,15 @@ class IntegrationsService:
                 return await self._social_replay(found)
 
         try:
-            async with self._http() as http:
-                url = await social.post(http, platform, vals, text=text, link=link,
-                                        subreddit=subreddit, title=title)
+            if simulated:
+                from cashmaxx.guard.market import SOCIAL_HOST
+
+                url = f"https://{SOCIAL_HOST}/{platform}/{row.id}"
+                await self._promote("social", "\n".join([title or "", text, link or ""]))
+            else:
+                async with self._http() as http:
+                    url = await social.post(http, platform, vals, text=text, link=link,
+                                            subreddit=subreddit, title=title)
         except (social.SocialError, httpx.HTTPError) as exc:
             message = self._redact(str(exc) or type(exc).__name__)
             await self.host.store.finish_outbound(row.id, status="failed", ref=None)

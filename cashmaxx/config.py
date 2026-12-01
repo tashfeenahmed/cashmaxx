@@ -83,10 +83,21 @@ class CashmaxxSettings(Base):
     email_warmup: bool = True  # Gmail only: ramp the daily cap over the first 4 weeks
     social_daily_cap: int = Field(default=3, ge=0, le=100)
     hosting_enabled: bool = False
+    # Shadow price for model calls that OpenRouter does not bill (a local model, or a provider
+    # the guard cannot poll). The agent reports token counts; the guard prices them and books a
+    # ``compute`` cost, so the P&L is not flattered by "free" compute. USD per million tokens.
+    local_compute_input_usd_per_mtok: Decimal = Decimal("0.10")
+    local_compute_output_usd_per_mtok: Decimal = Decimal("0.40")
+    # Test mode, network "fake" only: simulated buyers purchase the agent's products, and
+    # outbound email and social posts are simulated (nothing leaves the machine).
+    simulate_market: bool = False
+    sim_market_seed: int = 7
+    sim_market_demand: Decimal = Decimal("1")
 
     @field_validator(
         "budget_usd", "per_tx_approval_usd", "daily_cap_usd", "loss_stop_usd",
-        "owner_topup_threshold_usd",
+        "owner_topup_threshold_usd", "local_compute_input_usd_per_mtok",
+        "local_compute_output_usd_per_mtok", "sim_market_demand",
     )
     @classmethod
     def _non_negative(cls, v: Decimal) -> Decimal:
@@ -100,6 +111,8 @@ class CashmaxxSettings(Base):
             raise ValueError("computePaymentMode 'reimburse' requires ownerWallet")
         if self.compute_payment_mode == "x402_gateway" and not self.x402_gateway_url:
             raise ValueError("computePaymentMode 'x402_gateway' requires x402GatewayUrl")
+        if self.simulate_market and self.network != "fake":
+            raise ValueError("simulateMarket works only on the fake network")
         return self
 
     @classmethod
