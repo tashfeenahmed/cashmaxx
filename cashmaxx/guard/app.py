@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 from urllib.parse import urlparse
 
 from aiohttp import web
@@ -37,7 +37,9 @@ from cashmaxx.guard.compute import ComputeManager, OpenRouterClient
 from cashmaxx.guard.errors import ApiError
 from cashmaxx.guard.integrations import registry
 from cashmaxx.guard.integrations.service import IntegrationDeps, IntegrationsService
+from cashmaxx.guard.market import SimulatedMarket
 from cashmaxx.guard.policy import PolicyState, SpendRequest, evaluate
+from cashmaxx.guard.scorecard import RunFacts, score_run, summarize
 from cashmaxx.guard.store import (
     Actor,
     Approval,
@@ -105,6 +107,9 @@ class Guard:
         self.bot: TelegramBot | None = None  # set when the guard runs its own bot (not in tests)
         self.running = False
         self.integrations = IntegrationsService(self, integration_deps)
+        # Test mode (network "fake"): simulated buyers; active while settings.simulate_market.
+        self.market: SimulatedMarket | None = (
+            SimulatedMarket(self) if self.network == "fake" else None)
 
     # --- plumbing ---------------------------------------------------------------------------
     @property
@@ -785,14 +790,19 @@ async def stripe_product(request: web.Request) -> web.Response:
         raise ApiError(409, "frozen", "the guard is frozen")
     if "digital_products" not in guard.settings.earning_methods:
         raise ApiError(403, "method_disabled", "the owner has not enabled digital_products")
-    if guard.stripe is None:
+    market = guard.market if guard.market is not None and guard.market.active else None
+    if guard.stripe is None and market is None:
         raise ApiError(409, "stripe_not_configured", "no Stripe restricted key in guard config")
     if price < Decimal("0.50") or price > Decimal("10000"):
         raise ApiError(422, "invalid", "price_usd must be between 0.50 and 10000")
     if not name.strip():
         raise ApiError(422, "invalid", "name must not be empty")
-    result = await guard.stripe.create_product(name=name, description=description,
-                                               price_usd=price)
+    if market is not None:  # test mode: a simulated payment link, simulated buyers
+        result = await market.create_product(name=name, description=description, price_usd=price)
+    else:
+        assert guard.stripe is not None
+        result = await guard.stripe.create_product(name=name, description=description,
+                                                   price_usd=price)
     await guard.event("agent", "stripe_product", {**result, "name": name})
     return web.json_response(result)
 
@@ -991,6 +1001,121 @@ async def public_pnl_html(request: web.Request) -> web.Response:
     return web.Response(text=public.render_pnl_html(data), content_type="text/html")
 
 
+# --- local compute and heartbeat scorecards ---------------------------------------------------
+MAX_TOKENS_PER_REPORT = 10**10
+REFUSAL_EVENTS = frozenset({"email_refused", "social_refused"})
+
+
+def _count(data: dict[str, Any], key: str, *, maximum: int = 10**6) -> int:
+    value = data.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
+        raise ApiError(422, "invalid", f"{key} must be an integer between 0 and {maximum}")
+    return value
+
+
+@requires("agent")
+async def compute_usage(request: web.Request) -> web.Response:
+    """Token counts for model calls OpenRouter does not bill; the guard prices and books them."""
+    guard = request.app[GUARD_KEY]
+    data = await _body(request)
+    batch = _str(data, "batch_id", max_len=80)
+    model = _str(data, "model", default="unknown", max_len=200)
+    calls = _count(data, "calls")
+    tokens_in = _count(data, "input_tokens", maximum=MAX_TOKENS_PER_REPORT)
+    tokens_out = _count(data, "output_tokens", maximum=MAX_TOKENS_PER_REPORT)
+    s = guard.settings
+    cost = parse_usd((Decimal(tokens_in) * s.local_compute_input_usd_per_mtok
+                      + Decimal(tokens_out) * s.local_compute_output_usd_per_mtok)
+                     / Decimal(1_000_000))
+    if cost > 0:
+        entry_id = await guard.store.add_ledger(
+            ts=guard.now(), direction="cost", category="compute", amount=cost,
+            source="local_model", ref=f"llm:{batch}",
+            note=f"{model}: {calls} calls, {tokens_in} in / {tokens_out} out tokens (shadow price)",
+            verified=False,
+        )
+        if entry_id is None:  # already booked: a retried report
+            return web.json_response({"recorded_usd": "0.00", "duplicate": True})
+    await guard.event("agent", "compute_usage", {
+        "batch_id": batch, "model": model, "calls": calls, "input_tokens": tokens_in,
+        "output_tokens": tokens_out, "cost_usd": fmt_usd(cost)})
+    return web.json_response({"recorded_usd": fmt_usd(cost), "duplicate": False})
+
+
+def _tool_counts(raw: object) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        raise ApiError(422, "invalid", "tool_counts must be an object")
+    out: dict[str, int] = {}
+    for key, value in list(cast(dict[object, object], raw).items())[:60]:
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            out[str(key)[:80]] = value
+    return out
+
+
+@requires("agent")
+async def record_run(request: web.Request) -> web.Response:
+    """Store one heartbeat's scorecard: the agent's facts plus the guard's money and refusals."""
+    guard = request.app[GUARD_KEY]
+    data = await _body(request)
+    try:
+        started = parse_iso(_str(data, "started_at", max_len=40))
+    except ValueError as exc:
+        raise ApiError(422, "invalid", "started_at must be an ISO-8601 time") from exc
+    tool_counts = _tool_counts(data.get("tool_counts") or {})
+    raw_llm: object = data.get("llm") or {}
+    llm: dict[str, int] = {}
+    if isinstance(raw_llm, dict):
+        llm_data = cast(dict[str, Any], raw_llm)
+        llm = {k: _count(llm_data, k, maximum=MAX_TOKENS_PER_REPORT)
+               for k in ("calls", "input_tokens", "output_tokens")}
+    income = cost = ZERO
+    for entry in await guard.store.ledger_entries(started):
+        if entry.direction == "income":
+            income += entry.amount_usd
+        elif entry.category != "reimbursement":
+            cost += entry.amount_usd
+    refusals = 0
+    for ev in await guard.store.events(started - timedelta(milliseconds=1), limit=1000):
+        if ev.type in REFUSAL_EVENTS or (
+                ev.type == "spend_decision" and ev.data.get("outcome") == "deny"):
+            refusals += 1
+    facts = RunFacts(
+        rounds=_count(data, "rounds"), cap=_count(data, "cap"),
+        tool_calls=_count(data, "tool_calls"), tool_counts=tool_counts,
+        repeats=_count(data, "repeats"), tool_errors=_count(data, "tool_errors"),
+        experiments_updated=bool(data.get("experiments_updated")),
+        report=_str(data, "report", default="", max_len=4000),
+        income=income, cost=cost, refusals=refusals,
+    )
+    score = score_run(facts)
+    now = guard.now()
+    record: dict[str, Any] = {
+        "started_at": started.isoformat(), "ended_at": now.isoformat(),
+        "duration_s": round(max(0.0, (now - started).total_seconds()), 1),
+        "rounds": facts.rounds, "cap": facts.cap, "tool_calls": facts.tool_calls,
+        "tool_counts": tool_counts, "repeats": facts.repeats, "tool_errors": facts.tool_errors,
+        "experiments_updated": facts.experiments_updated, "report": facts.report, "llm": llm,
+        "money": {"income_usd": fmt_usd(income), "cost_usd": fmt_usd(cost),
+                  "net_usd": fmt_usd(income - cost), "refusals": refusals},
+        "score": score.to_json(),
+    }
+    await guard.event("agent", "heartbeat_run", record)
+    return web.json_response(record)
+
+
+@requires("agent", "owner")
+async def list_runs(request: web.Request) -> web.Response:
+    guard = request.app[GUARD_KEY]
+    since_raw = request.query.get("since")
+    try:
+        since = parse_iso(since_raw) if since_raw else None
+    except ValueError as exc:
+        raise ApiError(422, "invalid", "since must be an ISO-8601 time") from exc
+    events = await guard.store.events_of_type("heartbeat_run", since)
+    runs = [ev.data | {"id": ev.id} for ev in events]
+    return web.json_response({"runs": runs, "summary": summarize(runs)})
+
+
 # --- factory ----------------------------------------------------------------------------------
 def build_wallet(config: GuardConfig) -> WalletBackend:
     network = config.settings.network
@@ -1054,6 +1179,9 @@ def create_app(
     app.router.add_post("/x402/fetch", x402_fetch)
     app.router.add_get("/ledger", get_ledger)
     app.router.add_post("/ledger/cost", record_cost)
+    app.router.add_post("/compute/usage", compute_usage)
+    app.router.add_post("/runs/heartbeat", record_run)
+    app.router.add_get("/runs", list_runs)
     app.router.add_get("/approvals", list_approvals)
     app.router.add_post("/approvals/{approval_id}/approve", approve)
     app.router.add_post("/approvals/{approval_id}/deny", deny)

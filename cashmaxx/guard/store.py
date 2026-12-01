@@ -533,6 +533,25 @@ class Store:
 
         return await self._run(fn)
 
+    async def events_of_type(
+        self, type: str, since: datetime | None = None, limit: int = 1000
+    ) -> list[Event]:
+        """Events of one type, oldest first (``since`` exclusive)."""
+
+        def fn(c: sqlite3.Connection) -> list[Event]:
+            rows = c.execute(
+                "SELECT * FROM (SELECT * FROM events WHERE type = ? AND ts > ?"
+                " ORDER BY id DESC LIMIT ?) ORDER BY id",
+                (type, iso(since) if since else "", limit),
+            ).fetchall()
+            return [
+                Event(id=r["id"], ts=r["ts"], actor=r["actor"], type=r["type"],
+                      data=json.loads(r["data_json"]))
+                for r in rows
+            ]
+
+        return await self._run(fn)
+
     # --- outbound (email + social) ----------------------------------------------------------------
     async def reserve_outbound(
         self,

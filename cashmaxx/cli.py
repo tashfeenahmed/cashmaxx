@@ -106,6 +106,139 @@ def onboard(
         raise typer.Exit(130) from None
 
 
+@main.command("test-setup")
+def test_setup(
+    api_base: str = typer.Option(..., "--api-base", help="OpenAI-compatible URL of the local model"),
+    model: str = typer.Option(..., "--model", help="Model name the server answers to"),
+    root: str = typer.Option("~/.cashmaxx-test", "--dir", help="Folder for the test install"),
+    context_window: int = typer.Option(65536, "--context-window"),
+    budget: str = typer.Option("50", "--budget", help="Simulated budget in USD"),
+    heartbeat_minutes: int = typer.Option(10, "--heartbeat-minutes"),
+    methods: str = typer.Option("digital_products", "--methods",
+                                help="Comma-separated earning methods"),
+    input_price: str = typer.Option("0.10", "--input-price", help="Shadow USD per 1M input tokens"),
+    output_price: str = typer.Option("0.40", "--output-price",
+                                     help="Shadow USD per 1M output tokens"),
+    demand: str = typer.Option("1", "--demand", help="Simulated market demand (1 = default)"),
+    seed: int = typer.Option(7, "--seed", help="Simulated market seed"),
+    pin: str | None = typer.Option(None, "--pin", help="Owner PIN (default: random, printed)"),
+    force: bool = typer.Option(False, "--force", help="Overwrite workspace files you edited"),
+) -> None:
+    """Set up a separate test install: fake wallet, simulated buyers, a local model. No questions."""
+    from decimal import Decimal, InvalidOperation
+
+    from cashmaxx.config import ALL_EARNING_METHODS
+    from cashmaxx.testkit import TestSetupOptions, setup_test_env
+
+    chosen = {m.strip() for m in methods.split(",") if m.strip()}
+    unknown = chosen - set(ALL_EARNING_METHODS)
+    if unknown or not chosen:
+        typer.echo(f"Unknown earning methods: {', '.join(sorted(unknown)) or '(none given)'}. "
+                   f"Choose from {', '.join(ALL_EARNING_METHODS)}.", err=True)
+        raise typer.Exit(1)
+    try:
+        opts = TestSetupOptions(
+            api_base=api_base, model=model, root=Path(root), context_window=context_window,
+            budget_usd=Decimal(budget), heartbeat_minutes=heartbeat_minutes,
+            earning_methods=cast(Any, chosen), input_usd_per_mtok=Decimal(input_price),
+            output_usd_per_mtok=Decimal(output_price), market_demand=Decimal(demand),
+            market_seed=seed, pin=pin, force=force,
+        )
+        result = setup_test_env(opts)
+    except (InvalidOperation, ValueError) as exc:
+        typer.echo(f"Test setup failed: {exc}", err=True)
+        raise typer.Exit(1) from None
+    lines = [
+        "Test install ready (fake wallet, simulated buyers, nothing leaves this machine).",
+        f"  Folder:    {result.root}",
+        f"  Model:     {model} at {api_base}",
+        f"  Owner PIN: {result.pin}",
+        "",
+        "Run, each in its own terminal:",
+        *[f"  {cmd}" for cmd in result.commands()],
+    ]
+    typer.echo("\n".join(lines))
+
+
+def _since(raw: str | None) -> str | None:
+    """``24h``, ``7d``, ``90m`` or an ISO time -> ISO time (UTC)."""
+    if not raw:
+        return None
+    from datetime import UTC, datetime, timedelta
+
+    units = {"m": "minutes", "h": "hours", "d": "days"}
+    if raw[-1:] in units and raw[:-1].isdigit():
+        delta = timedelta(**{units[raw[-1]]: int(raw[:-1])})
+        return (datetime.now(UTC) - delta).isoformat()
+    return raw
+
+
+def report_lines(payload: JSON) -> list[str]:
+    runs = cast(list[dict[str, Any]], payload.get("runs") or [])
+    summary = cast(dict[str, Any], payload.get("summary") or {})
+    if not runs:
+        return ["No scored heartbeats yet."]
+    lines = [f"{'#':>3}  {'start (UTC)':16}  {'score':>5}  {'grade':5}  {'rounds':>6}  "
+             f"{'tools':>5}  {'rep':>3}  {'err':>3}  {'in $':>7}  {'cost $':>8}  report"]
+    for i, r in enumerate(runs, 1):
+        money = cast(dict[str, Any], r.get("money") or {})
+        score = cast(dict[str, Any], r.get("score") or {})
+        first = (str(r.get("report") or "").strip().splitlines() or [""])[0][:60]
+        lines.append(
+            f"{i:>3}  {str(r.get('started_at', ''))[:16].replace('T', ' '):16}  "
+            f"{score.get('score', ''):>5}  {score.get('grade', ''):5}  "
+            f"{r.get('rounds', 0):>3}/{r.get('cap', 0):<2}  {r.get('tool_calls', 0):>5}  "
+            f"{r.get('repeats', 0):>3}  {r.get('tool_errors', 0):>3}  "
+            f"{money.get('income_usd', '0'):>7}  {money.get('cost_usd', '0'):>8}  {first}")
+    lines += [
+        "",
+        f"Runs {summary.get('runs')}, average score {summary.get('avg_score')}, "
+        f"grades {summary.get('grades')}",
+        f"Hit the cap {summary.get('hit_cap')}x, repeats {summary.get('repeats')}, "
+        f"tool errors {summary.get('tool_errors')}, refusals {summary.get('refusals')}",
+        f"Money: in ${summary.get('income_usd')}, cost ${summary.get('cost_usd')}, "
+        f"net ${summary.get('net_usd')}",
+    ]
+    lowest = min(runs, key=lambda r: int(cast(dict[str, Any], r["score"])["score"]))
+    penalties = cast(list[dict[str, Any]], cast(dict[str, Any], lowest["score"]).get("penalties"))
+    if penalties:
+        lines.append("Lowest run lost points for: "
+                     + "; ".join(f"{p['reason']} (-{p['points']})" for p in penalties))
+    return lines
+
+
+@main.command()
+def report(
+    config: str | None = ConfigOption,
+    since: str | None = typer.Option(None, "--since", help="24h, 7d, 90m or an ISO time"),
+    export: str | None = typer.Option(None, "--export", help="Write the run to this folder"),
+    as_json: bool = typer.Option(False, "--json", help="Print the raw scorecards"),
+) -> None:
+    """Heartbeat scorecards: score, tool rounds, repeats, errors and money per run."""
+    cfg = _agent_config(config)
+    since_iso = _since(since)
+
+    async def _go() -> tuple[JSON, JSON, JSON]:
+        async with _client(cfg) as client:
+            return (await client.runs(since_iso), await client.ledger("all"),
+                    await client.events(since_iso))
+
+    runs, ledger_data, events_data = _run(_go)
+    lines = report_lines(runs)
+    if as_json:
+        typer.echo(json.dumps(runs, indent=2))
+    else:
+        typer.echo("\n".join(lines))
+    if export:
+        out = Path(export).expanduser()
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "runs.json").write_text(json.dumps(runs, indent=2), encoding="utf-8")
+        (out / "ledger.json").write_text(json.dumps(ledger_data, indent=2), encoding="utf-8")
+        (out / "events.json").write_text(json.dumps(events_data, indent=2), encoding="utf-8")
+        (out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        typer.echo(f"Exported to {out}")
+
+
 @main.command()
 def guard(
     guard_config: str | None = typer.Option(None, "--guard-config", help="Path to guard.json"),

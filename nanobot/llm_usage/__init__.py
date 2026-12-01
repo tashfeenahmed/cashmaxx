@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -52,12 +53,26 @@ def get_llm_usage_store(path: Path | None = None) -> LLMUsageStore:
         return store
 
 
+_LISTENERS: list[Callable[[LLMCallRecord], None]] = []  # cashmaxx: extra call observers
+
+
+def add_llm_call_listener(listener: Callable[[LLMCallRecord], None]) -> None:
+    """cashmaxx: also pass every recorded call to ``listener`` (fail-open, idempotent)."""
+    if listener not in _LISTENERS:
+        _LISTENERS.append(listener)
+
+
 def record_llm_call(call: LLMCallRecord) -> None:
     """Default fail-open callback attached to gateway provider snapshots."""
     try:
         get_llm_usage_store().record(call)
     except Exception:
         logger.exception("failed to record LLM usage")
+    for listener in tuple(_LISTENERS):  # cashmaxx: compute metering
+        try:
+            listener(call)
+        except Exception:
+            logger.exception("LLM call listener failed")
 
 
 def llm_usage_payload(
@@ -78,6 +93,7 @@ def llm_usage_payload(
 __all__ = [
     "LLMCallRecord",
     "LLMUsageStore",
+    "add_llm_call_listener",
     "empty_usage_payload",
     "get_llm_usage_store",
     "record_llm_call",

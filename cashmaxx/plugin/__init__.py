@@ -19,6 +19,7 @@ import contextlib
 import json
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -186,18 +187,97 @@ def heartbeat_turn_budget(agent_loop: Any, config: Any) -> Generator[None]:
 
     A local model once spent 40+ tool calls (10 minutes) on a single "one small step" run.
     At the cap, nanobot finalizes with one no-tools call, so the run still ends with a report.
+    On exit the run's scorecard goes to the guard and pending compute usage is flushed.
     """
     agent_cfg = getattr(config, "cashmaxx", None)
     budget = getattr(agent_cfg, "heartbeat_max_iterations", None)
     previous = getattr(agent_loop, "max_iterations", None)
-    if not isinstance(budget, int) or not isinstance(previous, int):
-        yield
-        return
-    agent_loop.max_iterations = min(previous, budget)
+    capped = isinstance(budget, int) and isinstance(previous, int)
+    cap = min(cast(int, previous), cast(int, budget)) if capped else 0
+    start = _run_start(config)
+    if capped:
+        agent_loop.max_iterations = cap
     try:
         yield
     finally:
-        agent_loop.max_iterations = previous
+        if capped:
+            agent_loop.max_iterations = previous
+        _send_scorecard(agent_loop, config, start, cap)
+
+
+def _workspace(config: Any) -> Path | None:
+    path = getattr(config, "workspace_path", None)
+    return path if isinstance(path, Path) else state.workspace
+
+
+def _run_start(config: Any) -> Any:
+    try:
+        from cashmaxx.plugin.compute_meter import meter
+        from cashmaxx.plugin.scorecard import RunStart, experiments_digest
+
+        snap = meter.snapshot()
+        return RunStart(datetime.now(UTC), experiments_digest(_workspace(config)),
+                        snap.calls, snap.input_tokens, snap.output_tokens)
+    except Exception as exc:
+        logger.warning("cashmaxx: scorecard start failed: {}", exc)
+        return None
+
+
+def _send_scorecard(agent_loop: Any, config: Any, start: Any, cap: int) -> None:
+    """Build the run's scorecard now (the session is still there) and post it in the background."""
+    if start is None:
+        return
+    agent_config = getattr(config, "cashmaxx", None)
+    if not isinstance(agent_config, CashmaxxAgentConfig):
+        return
+    try:
+        from cashmaxx.plugin.compute_meter import meter
+        from cashmaxx.plugin.scorecard import HEARTBEAT_SESSION, build_payload, experiments_digest
+
+        session = agent_loop.sessions.get_or_create(HEARTBEAT_SESSION)
+        snap = meter.snapshot()
+        payload = build_payload(
+            start, messages=list(session.messages), cap=cap,
+            experiments_now=experiments_digest(_workspace(config)),
+            llm_now=(snap.calls, snap.input_tokens, snap.output_tokens))
+        loop = asyncio.get_running_loop()
+    except Exception as exc:
+        logger.warning("cashmaxx: scorecard not built: {}", exc)
+        return
+
+    async def post() -> None:
+        await meter.flush()  # this run's compute is booked before the guard sums the money
+        try:
+            async with guard_client(agent_config) as client:
+                result = await client.record_run(payload)
+            score: object = result.get("score")
+            logger.info("cashmaxx: heartbeat scored {}", score)
+        except Exception as exc:
+            logger.warning("cashmaxx: scorecard not sent: {}", exc)
+
+    task = loop.create_task(post())
+    _scorecards.add(task)
+    task.add_done_callback(_scorecards.discard)
+
+
+_scorecards: set[asyncio.Task[None]] = set()
+
+
+def start_compute_meter(agent_config: CashmaxxAgentConfig) -> None:
+    """Count tokens of every model call; calls OpenRouter does not bill go to the guard."""
+    from cashmaxx.plugin.compute_meter import meter
+
+    async def send(payload: dict[str, Any]) -> object:
+        async with guard_client(agent_config) as client:
+            return await client.report_compute_usage(payload)
+
+    meter.sender = send
+    try:
+        from nanobot.llm_usage import add_llm_call_listener
+
+        add_llm_call_listener(meter.observe)
+    except ImportError:  # older nanobot without the hook: no shadow pricing
+        logger.warning("cashmaxx: nanobot has no LLM call listener; local compute is not priced")
 
 
 def kick_workspace_refresh() -> None:
@@ -243,6 +323,7 @@ def install(
 
     configure(agent_config, workspace=config.workspace_path)
     register_commands(agent_loop.commands)
+    start_compute_meter(agent_config)
     state.mcp_reload = mcp_reload or _find_mcp_reload(agent_loop)
     state.installed = True
     state.refresh_pending = True
