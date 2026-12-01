@@ -267,6 +267,37 @@ heartbeat) and `workspace/`. The owner's real `~/.nanobot` and `~/.cashmaxx` are
   Score: 100 minus penalties for no tool calls (40), `experiments.md` not updated (20), hitting the
   round cap (15), repeated identical calls (5 each, max 25), tool errors past the first (5 each,
   max 20), an empty report (10) and guard refusals (10 each, max 30).
+- **Browser and real accounts.** By default the test install also gets the agent's own browser
+  (local Playwright, `--no-browser` to leave it out). With an AgentMail key in
+  `$AGENTMAIL_API_KEY`, the agent has a real inbox and can confirm sign-ups on real sites; in test
+  mode that inbox is read for real while sending stays simulated. Money stays simulated.
+- **Transcripts.** Each heartbeat's full chat is saved to `<workspace>/../transcripts/` (mode
+  0600, last 500 kept), outside the workspace so the agent cannot read it back. The next
+  heartbeat clears the session, so this is the only record of what it did.
+
+## Identity and accounts (`cashmaxx/guard/accounts.py`, `cashmaxx/accounts_policy.py`)
+
+The agent chooses its own name as an AI agent (`POST /identity`, once; the owner can change it).
+The guard gives it an inbox: an AgentMail inbox created with the chosen username, a simulated
+address in test mode, or the Gmail address. Accounts on websites go through the guard first:
+
+| Method + path | Scope | Purpose |
+|---|---|---|
+| `GET /identity`, `POST /identity` | agent, owner | `{name, username, bio}`; agent gets `identity_set` 409 after the first time |
+| `GET /accounts/check?site=` | agent, owner | site policy `{verdict: ok|owner_only|unknown, note, terms_url, existing}` |
+| `POST /accounts` | agent | `{site, purpose, terms_url?, terms_note?, username?}` → `{account_id, email, username, display_name, bio, password}` |
+| `POST /accounts/{id}` | agent, owner | `{status?, needs?, note?, totp_secret?}`; `needs` sets `blocked` and tells the owner |
+| `GET /accounts/{id}/login` | agent | password and, with a TOTP key, the current code |
+| `GET /accounts` | agent, owner | identity + accounts, never secrets |
+
+Refusals: `no_identity` 409, `account_not_allowed` 403 (`owner_only` sites: their terms ban
+agent or automated accounts, e.g. GitHub, X, Reddit, Product Hunt, Etsy), `terms_needed` 422 (a
+site not in the list without `terms_url` + `terms_note`), `account_exists` 409 (one per site),
+`account_cap` 429 (`accountDailyCap`, default 3; `accountTotalCap`, default 25), `signups_off`
+403 (daily cap 0), `frozen` 423. Refusals are `account_refused` events and count in scorecards.
+The guard makes the password and keeps it and any TOTP key in the `accounts` table; the owner
+gets a Telegram note for each sign-up and each block. CAPTCHAs, phone, ID and payout steps are
+never worked around: the agent reports `needs=...` and moves on.
 
 ## Testing
 

@@ -195,6 +195,29 @@ class GuardClient:
     async def email_message(self, message_id: str) -> JSON:
         return await self._request("GET", f"/email/messages/{quote(message_id, safe='')}")
 
+    async def identity(self) -> JSON:
+        return await self._request("GET", "/identity")
+
+    async def set_identity(self, *, name: str, username: str, bio: str = "") -> JSON:
+        return await self._request("POST", "/identity",
+                                   json={"name": name, "username": username, "bio": bio})
+
+    async def accounts(self) -> JSON:
+        return await self._request("GET", "/accounts")
+
+    async def account_check(self, site: str) -> JSON:
+        return await self._request("GET", "/accounts/check", params={"site": site})
+
+    async def account_create(self, payload: JSON) -> JSON:
+        return await self._request("POST", "/accounts", json=payload)
+
+    async def account_update(self, account_id: str, payload: JSON) -> JSON:
+        return await self._request("POST", f"/accounts/{quote(account_id, safe='')}",
+                                   json=payload)
+
+    async def account_login(self, account_id: str) -> JSON:
+        return await self._request("GET", f"/accounts/{quote(account_id, safe='')}/login")
+
     async def social_post(
         self, *, platform: str, text: str, idempotency_key: str,
         link: str | None = None, subreddit: str | None = None, title: str | None = None,

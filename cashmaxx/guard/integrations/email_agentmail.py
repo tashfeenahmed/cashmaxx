@@ -82,15 +82,16 @@ class AgentMailProvider:
             raise EmailError("AgentMail returned a non-JSON response") from exc
         return cast(dict[str, Any], data) if isinstance(data, dict) else {}
 
-    async def ensure_inbox(self) -> str:
-        """The inbox id, creating ``cashmaxx@agentmail.to`` (or a random name) when unset."""
+    async def ensure_inbox(self, username: str = DEFAULT_USERNAME,
+                           display_name: str = "Cashmaxx") -> str:
+        """The inbox id, creating ``<username>@agentmail.to`` (or a random name) when unset."""
         if self._inbox_id:
             return self._inbox_id
         try:
             created = await self._call("POST", "/inboxes", json={
-                "username": DEFAULT_USERNAME, "display_name": "Cashmaxx"})
+                "username": username, "display_name": display_name})
         except EmailError:
-            created = await self._call("POST", "/inboxes", json={"display_name": "Cashmaxx"})
+            created = await self._call("POST", "/inboxes", json={"display_name": display_name})
         inbox_id = str(created.get("inbox_id") or created.get("email") or "")
         if not inbox_id:
             raise EmailError("AgentMail did not return an inbox id")

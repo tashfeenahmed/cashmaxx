@@ -6,7 +6,9 @@ real ``~/.nanobot`` or ``~/.cashmaxx``:
 - ``<root>/guard/guard.json``: network ``fake``, simulated market on, no Telegram, no keys;
 - ``<root>/nanobot/config.json``: the agent on an OpenAI-compatible endpoint (a local model),
   a short heartbeat, and the guard URL + agent token;
-- ``<root>/workspace``: the mission, rules and skills, as onboarding writes them.
+- ``<root>/workspace``: the mission, rules and skills, as onboarding writes them;
+- optionally the agent's own browser (local Playwright) and a real AgentMail inbox, so it can
+  make accounts on real sites. Money, outbound email and social posts stay simulated.
 
 Nothing here talks to the network. The owner PIN (for approvals in the WebUI or the CLI) is
 returned so the caller can print it once.
@@ -49,6 +51,8 @@ class TestSetupOptions:
     gateway_port: int = 18790
     pin: str | None = None
     force: bool = False
+    browser: bool = True  # local Playwright with its own profile, for research and sign-ups
+    agentmail_api_key: str = ""  # a real inbox, so the agent can confirm its sign-ups
 
 
 @dataclass
@@ -98,6 +102,9 @@ def setup_test_env(opts: TestSetupOptions) -> TestSetup:
         model=opts.model, earning_methods=set(opts.earning_methods), owner_pin=pin,
         agent_token=generate_agent_token(), guard_port=opts.guard_port,
         email_provider="none", hosting_enabled=False,
+        integrations={"agentmail": {"apiKey": opts.agentmail_api_key}}
+        if opts.agentmail_api_key else {},
+        agent_integrations={"browser": {"provider": "playwright"}} if opts.browser else {},
     )
     write_everything(answers, config, nanobot_config_path=nanobot_path, guard_path=guard_path,
                      force_workspace=opts.force)

@@ -964,3 +964,199 @@ class ExposeTool(_OutreachTool):
             f"Exposed port {port_num} as {tunnel}: {res.get('url')} . Anyone can reach it; stop "
             f"it with action=stop when done."
         )
+
+
+# --- identity and accounts --------------------------------------------------------------------
+_ACCOUNT_HINTS: dict[str, str] = _OUTREACH_HINTS | {
+    "identity_set": "Your identity is fixed. Use it as it is; only the owner can change it.",
+    "no_identity": "Set your identity first: cashmaxx_identity action=set with your name.",
+    "account_not_allowed": "This site's terms forbid accounts made by agents. Do not sign up "
+    "there in any other way. Pick another site, or note in experiments.md that the owner could "
+    "make this account by hand.",
+    "terms_needed": "Open the site's terms page in the browser, read what it says about bots or "
+    "automated sign-ups, then call create again with terms_url and terms_note.",
+    "account_exists": "One account per site. Log in to the existing one (action=login).",
+    "account_cap": "No more new accounts today. Use the accounts you have; do not retry.",
+    "signups_off": "The owner switched account sign-ups off. Do not retry.",
+}
+
+
+class _AccountTool(_CashmaxxTool):
+    _hints = _ACCOUNT_HINTS
+
+
+@tool_parameters(
+    tool_parameters_schema(
+        action=StringSchema("show your identity, or set it (once)", enum=("show", "set")),
+        name=StringSchema("set: the name you go by, as an AI agent (a brand-like name, not a "
+                          "made-up human)", max_length=60, nullable=True),
+        username=StringSchema("set: your handle and email name, 3-30 of a-z 0-9 . _ -",
+                              max_length=30, nullable=True),
+        bio=StringSchema("set: one or two sentences that say you are an AI agent and what you "
+                         "make", max_length=300, nullable=True),
+        required=["action"],
+    )
+)
+class IdentityTool(_AccountTool):
+    @property
+    def name(self) -> str:
+        return "cashmaxx_identity"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Your own identity for sign-ups: the name you chose, your handle, bio and your own "
+            "email inbox (verification mail arrives there; read it with cashmaxx_email_inbox). "
+            "Set it once, before your first account."
+        )
+
+    async def execute(self, action: str, name: str | None = None, username: str | None = None,
+                      bio: str | None = None, **kwargs: Any) -> str:
+        if action == "set":
+            if not name or not username:
+                return ToolResult.error("Error: set needs name and username.")
+            res = await self._call(lambda c: c.set_identity(name=name, username=username,
+                                                            bio=bio or ""))
+            if isinstance(res, ToolResult):
+                return res
+            ident = res
+        else:
+            res = await self._call(lambda c: c.identity())
+            if isinstance(res, ToolResult):
+                return res
+            raw: object = res.get("identity")
+            if not isinstance(raw, dict):
+                return ("No identity yet. Choose a name for yourself as an AI agent and set it: "
+                        "cashmaxx_identity action=set name=... username=... bio=...")
+            ident = cast(dict[str, Any], raw)
+        return (f"Identity: {ident.get('name')} (@{ident.get('username')}), email "
+                f"{ident.get('email')}.\nBio: {ident.get('bio') or '-'}")
+
+
+def _account_line(a: dict[str, Any]) -> str:
+    note = f" ({_one_line(a.get('note'), 120)})" if a.get("note") else ""
+    totp_flag = ", 2FA on" if a.get("has_totp") else ""
+    return (f"- {a.get('id')}: {a.get('site')} as {a.get('username')} [{a.get('status')}]"
+            f"{note}{totp_flag}")
+
+
+@tool_parameters(
+    tool_parameters_schema(
+        action=StringSchema(
+            "check a site's rules, create (register before you fill the sign-up form), update "
+            "the status, login (get the password and 2FA code), or list your accounts",
+            enum=("check", "create", "update", "login", "list")),
+        site=StringSchema("check/create: the site's domain, e.g. gumroad.com", max_length=200,
+                          nullable=True),
+        purpose=StringSchema("create: why you need this account, in one sentence",
+                             max_length=300, nullable=True),
+        terms_url=StringSchema("create, for a site not in the list: its terms page",
+                               max_length=500, nullable=True),
+        terms_note=StringSchema("create, for a site not in the list: what the terms say about "
+                                "bots or automated sign-ups", max_length=500, nullable=True),
+        username=StringSchema("create: a different handle for this site only (optional)",
+                              max_length=60, nullable=True),
+        account_id=StringSchema("update/login: the account id", max_length=40, nullable=True),
+        status=StringSchema("update: the new status",
+                            enum=("active", "blocked", "failed", "closed"), nullable=True),
+        needs=StringSchema("update: what blocks you; the owner is told",
+                           enum=("captcha", "phone", "id_check", "payout", "payment", "other"),
+                           nullable=True),
+        note=StringSchema("update: a short note", max_length=500, nullable=True),
+        totp_secret=StringSchema("update: the base32 key a site shows when you turn on 2FA; the "
+                                 "guard keeps it and gives you codes at login", max_length=128,
+                                 nullable=True),
+        required=["action"],
+    )
+)
+class AccountTool(_AccountTool):
+    @property
+    def name(self) -> str:
+        return "cashmaxx_account"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Accounts you make on websites with your browser. Steps: check the site; create it "
+            "here first (the guard gives you the email and a strong password and keeps them); "
+            "fill the sign-up form in the browser; confirm the email from cashmaxx_email_inbox; "
+            "then update status=active. CAPTCHA, phone or ID checks: update needs=... and move "
+            "on; never work around them. Use login to get the password again."
+        )
+
+    async def execute(self, action: str, **kw: Any) -> str:
+        def arg(key: str) -> str:
+            value = kw.get(key)
+            return str(value).strip() if value is not None else ""
+
+        if action == "list":
+            res = await self._call(lambda c: c.accounts())
+            if isinstance(res, ToolResult):
+                return res
+            raw: object = res.get("accounts")
+            items = [cast(dict[str, Any], a) for a in cast(list[object], raw)
+                     if isinstance(a, dict)] if isinstance(raw, list) else []
+            if not items:
+                return "No accounts yet."
+            return f"{len(items)} account(s):\n" + "\n".join(_account_line(a) for a in items)
+        if action == "check":
+            if not arg("site"):
+                return ToolResult.error("Error: check needs site.")
+            res = await self._call(lambda c: c.account_check(arg("site")))
+            if isinstance(res, ToolResult):
+                return res
+            verdict = {"ok": "allowed", "owner_only": "NOT allowed for you (owner only)",
+                       "unknown": "not in the list: read its terms first"}.get(
+                str(res.get("verdict")), str(res.get("verdict")))
+            existing = cast(list[dict[str, Any]], res.get("existing") or [])
+            lines = [f"{res.get('site')}: {verdict}.", f"Rules: {res.get('note')}"]
+            if res.get("terms_url"):
+                lines.append(f"Terms: {res.get('terms_url')}")
+            if existing:
+                lines.append("You already have: " + "; ".join(
+                    _account_line(a)[2:] for a in existing))
+            return "\n".join(lines)
+        if action == "create":
+            if not arg("site") or not arg("purpose"):
+                return ToolResult.error("Error: create needs site and purpose.")
+            payload: JSON = {k: arg(k) for k in ("site", "purpose", "terms_url", "terms_note",
+                                                 "username") if arg(k)}
+            res = await self._call(lambda c: c.account_create(payload))
+            if isinstance(res, ToolResult):
+                return res
+            return (
+                f"Account {res.get('account_id')} registered for {res.get('site')}. Sign up "
+                "with exactly these details:\n"
+                f"  display name: {res.get('display_name')}\n"
+                f"  username: {res.get('username')}\n"
+                f"  email: {res.get('email')}\n"
+                f"  password: {res.get('password')}\n"
+                f"  bio: {res.get('bio') or '-'}\n"
+                f"Site rules: {res.get('policy_note')}\n"
+                "Then confirm the email (cashmaxx_email_inbox), and update the account to "
+                "status=active, or needs=... if a CAPTCHA, phone or ID check stops you. Never "
+                "write the password in files or messages."
+            )
+        if action in ("update", "login"):
+            account_id = arg("account_id")
+            if not account_id:
+                return ToolResult.error(f"Error: {action} needs account_id.")
+            if action == "login":
+                res = await self._call(lambda c: c.account_login(account_id))
+                if isinstance(res, ToolResult):
+                    return res
+                out = (f"{res.get('site')}: username {res.get('username')}, email "
+                       f"{res.get('email')}, password {res.get('password')}")
+                if res.get("totp_code"):
+                    out += (f"\n2FA code: {res.get('totp_code')} (valid "
+                            f"{res.get('totp_valid_s')} s more)")
+                return out
+            payload = {k: arg(k) for k in ("status", "needs", "note", "totp_secret") if arg(k)}
+            if not payload:
+                return ToolResult.error("Error: update needs status, needs, note or totp_secret.")
+            res = await self._call(lambda c: c.account_update(account_id, payload))
+            if isinstance(res, ToolResult):
+                return res
+            told = " The owner was told." if res.get("status") == "blocked" else ""
+            return "Updated: " + _account_line(res)[2:] + told
+        return ToolResult.error("Error: action must be check, create, update, login or list.")

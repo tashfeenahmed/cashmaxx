@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
@@ -123,6 +124,11 @@ def test_setup(
     seed: int = typer.Option(7, "--seed", help="Simulated market seed"),
     pin: str | None = typer.Option(None, "--pin", help="Owner PIN (default: random, printed)"),
     force: bool = typer.Option(False, "--force", help="Overwrite workspace files you edited"),
+    browser: bool = typer.Option(True, "--browser/--no-browser",
+                                 help="Give the agent its own browser (local Playwright)"),
+    agentmail_key_env: str = typer.Option(
+        "AGENTMAIL_API_KEY", "--agentmail-key-env",
+        help="Env variable with an AgentMail API key: a real inbox for the agent's sign-ups"),
 ) -> None:
     """Set up a separate test install: fake wallet, simulated buyers, a local model. No questions."""
     from decimal import Decimal, InvalidOperation
@@ -142,14 +148,19 @@ def test_setup(
             budget_usd=Decimal(budget), heartbeat_minutes=heartbeat_minutes,
             earning_methods=cast(Any, chosen), input_usd_per_mtok=Decimal(input_price),
             output_usd_per_mtok=Decimal(output_price), market_demand=Decimal(demand),
-            market_seed=seed, pin=pin, force=force,
+            market_seed=seed, pin=pin, force=force, browser=browser,
+            agentmail_api_key=os.environ.get(agentmail_key_env, "").strip(),
         )
         result = setup_test_env(opts)
     except (InvalidOperation, ValueError) as exc:
         typer.echo(f"Test setup failed: {exc}", err=True)
         raise typer.Exit(1) from None
     lines = [
-        "Test install ready (fake wallet, simulated buyers, nothing leaves this machine).",
+        "Test install ready (fake wallet, simulated buyers, simulated email and posts).",
+        "  Browser:   " + ("on: the agent browses and can make accounts on REAL sites"
+                           if browser else "off"),
+        "  Inbox:     " + ("AgentMail (real)" if opts.agentmail_api_key
+                           else "none: sign-ups cannot be confirmed"),
         f"  Folder:    {result.root}",
         f"  Model:     {model} at {api_base}",
         f"  Owner PIN: {result.pin}",
@@ -207,6 +218,20 @@ def report_lines(payload: JSON) -> list[str]:
     return lines
 
 
+def account_lines(payload: JSON) -> list[str]:
+    identity = cast(dict[str, Any] | None, payload.get("identity"))
+    accounts = cast(list[dict[str, Any]], payload.get("accounts") or [])
+    lines = ["", "Identity: " + (f"{identity.get('name')} (@{identity.get('username')}), "
+                                 f"{identity.get('email')}" if identity else "not set")]
+    if not accounts:
+        return [*lines, "Accounts: none"]
+    lines.append(f"Accounts: {len(accounts)}")
+    for a in accounts:
+        note = f" - {a['note']}" if a.get("note") else ""
+        lines.append(f"  {a.get('site')}: {a.get('username')} [{a.get('status')}]{note}")
+    return lines
+
+
 @main.command()
 def report(
     config: str | None = ConfigOption,
@@ -218,13 +243,13 @@ def report(
     cfg = _agent_config(config)
     since_iso = _since(since)
 
-    async def _go() -> tuple[JSON, JSON, JSON]:
+    async def _go() -> tuple[JSON, JSON, JSON, JSON]:
         async with _client(cfg) as client:
             return (await client.runs(since_iso), await client.ledger("all"),
-                    await client.events(since_iso))
+                    await client.events(since_iso), await client.accounts())
 
-    runs, ledger_data, events_data = _run(_go)
-    lines = report_lines(runs)
+    runs, ledger_data, events_data, accounts_data = _run(_go)
+    lines = report_lines(runs) + account_lines(accounts_data)
     if as_json:
         typer.echo(json.dumps(runs, indent=2))
     else:
@@ -235,6 +260,7 @@ def report(
         (out / "runs.json").write_text(json.dumps(runs, indent=2), encoding="utf-8")
         (out / "ledger.json").write_text(json.dumps(ledger_data, indent=2), encoding="utf-8")
         (out / "events.json").write_text(json.dumps(events_data, indent=2), encoding="utf-8")
+        (out / "accounts.json").write_text(json.dumps(accounts_data, indent=2), encoding="utf-8")
         (out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         typer.echo(f"Exported to {out}")
 
