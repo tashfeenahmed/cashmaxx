@@ -268,8 +268,8 @@ heartbeat) and `workspace/`. The owner's real `~/.nanobot` and `~/.cashmaxx` are
   round cap (15), repeated identical calls (5 each, max 25), tool errors past the first (5 each,
   max 20), an empty report (10) and guard refusals (10 each, max 30).
 - **Browser and real accounts.** By default the test install also gets the agent's own browser
-  (local Playwright, `--no-browser` to leave it out). With an AgentMail key in
-  `$AGENTMAIL_API_KEY`, the agent has a real inbox and can confirm sign-ups on real sites; in test
+  (local Playwright, `--no-browser` to leave it out). The agent signs itself up
+  for a real AgentMail inbox (or uses the key in `$AGENTMAIL_API_KEY`), so it has a real inbox and can confirm sign-ups on real sites; in test
   mode that inbox is read for real while sending stays simulated. Money stays simulated.
 - **Transcripts.** Each heartbeat's full chat is saved to `<workspace>/../transcripts/` (mode
   0600, last 500 kept), outside the workspace so the agent cannot read it back. The next
@@ -278,8 +278,12 @@ heartbeat) and `workspace/`. The owner's real `~/.nanobot` and `~/.cashmaxx` are
 ## Identity and accounts (`cashmaxx/guard/accounts.py`, `cashmaxx/accounts_policy.py`)
 
 The agent chooses its own name as an AI agent (`POST /identity`, once; the owner can change it).
-The guard gives it an inbox: an AgentMail inbox created with the chosen username, a simulated
-address in test mode, or the Gmail address. Accounts on websites go through the guard first:
+The guard gives it an inbox: an AgentMail inbox created with the chosen username, or the Gmail
+address. With no inbox connected and `emailSelfSignup` on (default), the guard signs the agent
+up at AgentMail itself (`POST https://api.agentmail.to/v0/agent/sign-up` with only `username`,
+AgentMail's documented agent path) and stores the returned key and inbox as the `agentmail`
+integration. That inbox is receive-only until a human is attached and confirms a code, which is
+enough to confirm sign-ups. If it fails, test mode falls back to a simulated address. Accounts on websites go through the guard first:
 
 | Method + path | Scope | Purpose |
 |---|---|---|

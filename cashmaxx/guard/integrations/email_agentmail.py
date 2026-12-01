@@ -33,6 +33,37 @@ def _as_list(value: Any) -> list[str]:
     return [str(value)] if value else []
 
 
+async def agent_sign_up(
+    username: str, *, transport: httpx.AsyncBaseTransport | None = None
+) -> tuple[str, str]:
+    """AgentMail's own agent sign-up (docs.agentmail.to/agent-onboarding): no human, no key.
+
+    ``POST /agent/sign-up`` without ``human_email`` returns an API key and the inbox
+    ``<username>@agentmail.to``. Such an inbox can receive mail but not send it until a human is
+    attached and confirms a code; receiving is all that sign-up confirmations need.
+    Returns ``(api_key, inbox_id)``.
+    """
+    async with httpx.AsyncClient(base_url=API_BASE, transport=transport, timeout=30.0) as http:
+        try:
+            resp = await http.post("/agent/sign-up",
+                                   json={"username": username, "referrer": "cashmaxx"})
+        except httpx.HTTPError as exc:
+            raise EmailError(f"AgentMail unreachable: {type(exc).__name__}") from exc
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    body = cast(dict[str, Any], data) if isinstance(data, dict) else {}
+    if resp.status_code >= 400:
+        detail = str(body.get("message") or body.get("name") or "")[:200]
+        raise EmailError(f"AgentMail sign-up: HTTP {resp.status_code} {detail}".strip())
+    key = str(body.get("api_key") or "")
+    inbox = str(body.get("inbox_id") or "")
+    if not key or not inbox:
+        raise EmailError("AgentMail sign-up returned no key or inbox")
+    return key, inbox
+
+
 class AgentMailProvider:
     name = "agentmail"
 

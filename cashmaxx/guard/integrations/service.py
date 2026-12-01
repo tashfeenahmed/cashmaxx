@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,7 +26,7 @@ from cashmaxx.config import CashmaxxSettings, GuardConfig
 from cashmaxx.guard.compute import OpenRouterClient
 from cashmaxx.guard.errors import ApiError
 from cashmaxx.guard.integrations import registry, social
-from cashmaxx.guard.integrations.email_agentmail import AgentMailProvider
+from cashmaxx.guard.integrations.email_agentmail import AgentMailProvider, agent_sign_up
 from cashmaxx.guard.integrations.email_common import EmailError, EmailProvider
 from cashmaxx.guard.integrations.email_gmail import GmailProvider, ImapFactory, SmtpFactory
 from cashmaxx.guard.integrations.hosting import (
@@ -294,6 +295,8 @@ class IntegrationsService:
         """The agent's own address for sign-ups: its AgentMail inbox (created with the name the
         agent chose when there is none yet), or a simulated address in test mode."""
         vals = self._values("agentmail")
+        if vals is None and self.host.settings.email_self_signup:
+            return await self._agentmail_self_signup(username)
         if vals is not None:
             provider = AgentMailProvider(vals["apiKey"], vals.get("inboxId", ""),
                                          transport=self.deps.http_transport,
@@ -312,6 +315,27 @@ class IntegrationsService:
                 return gmail["address"]
         raise ApiError(409, "email_not_connected",
                        "sign-ups need an inbox: the owner must connect AgentMail")
+
+    async def _agentmail_self_signup(self, username: str) -> str:
+        """No inbox yet: the agent signs itself up at AgentMail (receive-only inbox)."""
+        last: Exception | None = None
+        for name in (username, f"{username}{secrets.randbelow(900) + 100}"):
+            try:
+                key, inbox = await agent_sign_up(name, transport=self.deps.http_transport)
+            except (EmailError, httpx.HTTPError) as exc:
+                last = exc
+                continue
+            spec = get_spec("agentmail")
+            now = self.host.now()
+            await self.host.mutate_config(lambda c: registry.apply_update(
+                c, spec, {"apiKey": key, "inboxId": inbox}, now))
+            await self.host.event("guard", "agentmail_self_signup", {"inbox_id": inbox})
+            return inbox
+        if self._simulated():
+            from cashmaxx.guard.market import EMAIL_DOMAIN
+
+            return f"{username}@{EMAIL_DOMAIN}"
+        raise ApiError(502, "email_failed", self._redact(f"AgentMail sign-up failed: {last}"))
 
     def email_cap(self) -> tuple[int, dict[str, Any] | None]:
         s = self.host.settings

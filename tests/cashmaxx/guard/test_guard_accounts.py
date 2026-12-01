@@ -12,7 +12,7 @@ from integrations_testlib import Router, connect, deps
 from cashmaxx.accounts_policy import normalize_site, policy_for
 from cashmaxx.guard.accounts import make_password, totp
 
-SIM = {"simulate_market": True, "earning_methods": ["digital_products"]}
+SIM = {"simulate_market": True, "earning_methods": ["digital_products"], "email_self_signup": False}
 IDENTITY = {"name": "Ledgerline Studio", "username": "ledgerline",
             "bio": "An AI agent that makes small business templates."}
 
@@ -79,8 +79,36 @@ async def test_identity_creates_an_agentmail_inbox_with_the_chosen_name(
     assert env.guard.config.integrations["agentmail"].fields["inboxId"] == ident["email"]
 
 
+async def test_identity_signs_itself_up_at_agentmail(make_env: EnvFactory) -> None:
+    router = Router()
+    router.add("POST api.agentmail.to/v0/agent/sign-up",
+               {"api_key": "am_self", "inbox_id": "ledgerline@agentmail.to",
+                "organization_id": "o1"})
+    env = await make_env(integration_deps=deps(router=router))
+    status, ident = await _post(env, "/identity", IDENTITY)
+    assert status == 200 and ident["email"] == "ledgerline@agentmail.to"
+    assert json.loads(router.calls[0].content) == {"username": "ledgerline",
+                                                   "referrer": "cashmaxx"}
+    assert "authorization" not in router.calls[0].headers
+    fields = env.guard.config.integrations["agentmail"].fields
+    assert fields == {"apiKey": "am_self", "inboxId": "ledgerline@agentmail.to"}
+    assert env.guard.config.integrations["agentmail"].connected_at
+
+
+async def test_self_signup_failure(make_env: EnvFactory) -> None:
+    router = Router()  # every call 404s
+    env = await make_env(integration_deps=deps(router=router))
+    status, body = await _post(env, "/identity", IDENTITY)
+    assert status == 502 and body["error"] == "email_failed"
+    assert len(router.calls) == 2  # tried the chosen name and one variant
+    sim = await make_env(settings=SIM | {"email_self_signup": True},
+                         integration_deps=deps(router=Router()))
+    status, ident = await _post(sim, "/identity", IDENTITY)
+    assert status == 200 and ident["email"].endswith("@sim.cashmaxx.test")
+
+
 async def test_identity_needs_an_inbox_outside_test_mode(make_env: EnvFactory) -> None:
-    env = await make_env()
+    env = await make_env(settings={"email_self_signup": False})
     status, body = await _post(env, "/identity", IDENTITY)
     assert status == 409 and body["error"] == "email_not_connected"
 

@@ -87,6 +87,9 @@ class CashmaxxSettings(Base):
     # for the sites it may not use). The owner is told about each one; 0 turns sign-ups off.
     account_daily_cap: int = Field(default=3, ge=0, le=20)
     account_total_cap: int = Field(default=25, ge=0, le=200)
+    # With no inbox connected, the agent signs itself up at AgentMail (agent sign-up API, no
+    # human): a receive-only inbox, enough to confirm its own sign-ups.
+    email_self_signup: bool = True
     # Shadow price for model calls that OpenRouter does not bill (a local model, or a provider
     # the guard cannot poll). The agent reports token counts; the guard prices them and books a
     # ``compute`` cost, so the P&L is not flattered by "free" compute. USD per million tokens.
