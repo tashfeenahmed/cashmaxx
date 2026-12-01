@@ -139,5 +139,12 @@ def setup_test_env(opts: TestSetupOptions) -> TestSetup:
         config.cashmaxx.heartbeat_max_iterations = opts.heartbeat_max_iterations
     save_config(config, nanobot_path)
     nanobot_path.chmod(0o600)
+    # Onboarding cannot ask the (not yet running) guard what is connected, so it leaves the
+    # integration skills out; here we know.
+    from cashmaxx.plugin.workspace import install_workspace
+
+    install_workspace(workspace, guard_cfg.settings, integrations={
+        "browser": opts.browser, "agentmail": bool(opts.agentmail_api_key),
+        "gmail": False, "bluesky": False, "x": False, "reddit": False, "hosting": False})
     return TestSetup(root=root, guard_config=guard_path, nanobot_config=nanobot_path,
                      workspace=workspace, pin=pin)
