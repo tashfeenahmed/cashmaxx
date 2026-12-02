@@ -368,11 +368,24 @@ class X402FetchTool(_CashmaxxTool):
         )
 
 
+MAX_SIGNUP_TRIES = 2
+
+
 def todo_lines(todo: JSON) -> list[str]:
     """Unfinished sign-ups first, then today's outreach left (so capped channels are skipped)."""
     lines: list[str] = []
     for a in cast(list[dict[str, Any]], todo.get("open_accounts") or []):
-        if a.get("status") == "creating":
+        site, acct = a.get("site"), a.get("id")
+        if a.get("status") == "creating" and a.get("verdict") == "owner_only":
+            lines.append(
+                f"CLOSE THIS SIGN-UP: {site} ({acct}) is owner-only now. Do not try it again: "
+                f"cashmaxx_account action=update account_id={acct} status=failed, then go on.")
+        elif a.get("status") == "creating" and int(a.get("login_attempts") or 0) >= MAX_SIGNUP_TRIES:
+            lines.append(
+                f"GIVE UP THIS SIGN-UP: {site} ({acct}) failed {a.get('login_attempts')} times. "
+                f"Mark it now (action=update account_id={acct} needs=... or status=failed) and "
+                "work on something else; do not open the site again.")
+        elif a.get("status") == "creating":
             lines.append(
                 f"UNFINISHED SIGN-UP: {a.get('site')} as {a.get('username')} ({a.get('id')}), "
                 f"started {str(a.get('ts', ''))[:16].replace('T', ' ')}. Finish it this run "

@@ -76,3 +76,16 @@ async def test_ledger_starts_with_the_todo(fake_guard: FakeGuard) -> None:
     assert "UNFINISHED SIGN-UP: bsky.app" in out and "Waiting for the owner: payhip.com" in out
     assert "Social posts left today: 0 of 3. None left" in out
     assert "Email recipients left today: 20 of 20." in out
+
+
+async def test_todo_closes_owner_only_and_repeated_signups(fake_guard: FakeGuard) -> None:
+    fake_guard.set("GET", "/ledger", {"income": "0", "costs": "0", "net": "0", "entries": []})
+    fake_guard.set("GET", "/agent/todo", {"open_accounts": [
+        {"id": "acct_1", "site": "bsky.app", "status": "creating", "verdict": "owner_only",
+         "login_attempts": 0},
+        {"id": "acct_2", "site": "medium.com", "status": "creating", "verdict": "ok",
+         "login_attempts": 2}]})
+    out = await t.LedgerTool().execute(window="7d")
+    assert "CLOSE THIS SIGN-UP: bsky.app" in out and "status=failed" in out
+    assert "GIVE UP THIS SIGN-UP: medium.com" in out
+    assert "UNFINISHED SIGN-UP" not in out
