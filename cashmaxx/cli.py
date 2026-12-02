@@ -10,7 +10,6 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-import click
 import typer
 
 from cashmaxx.config import CashmaxxAgentConfig, CashmaxxSettings
@@ -420,7 +419,13 @@ class TyperPrompter:
 
     def select(self, message: str, choices: list[tuple[str, str]], default: str | None = None) -> str:
         values = [value for value, _ in choices]
-        return str(typer.prompt(message, default=default, type=click.Choice(values)))
+        # No ``type=click.Choice``: typer 0.29 bundles its own click and rejects the external one.
+        hint = f"{message} ({'/'.join(values)})"
+        while True:
+            answer = str(typer.prompt(hint, default=default)).strip()
+            if answer in values:
+                return answer
+            typer.echo(f"Choose one of: {', '.join(values)}")
 
     def checkbox(self, message: str, choices: list[tuple[str, str]], checked: set[str]) -> list[str]:
         values = [value for value, _ in choices]
