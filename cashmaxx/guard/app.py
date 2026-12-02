@@ -1046,6 +1046,25 @@ async def account_login(request: web.Request) -> web.Response:
     return web.json_response(await guard.accounts.login(request.match_info["account_id"]))
 
 
+@requires("agent", "owner")
+async def agent_todo(request: web.Request) -> web.Response:
+    """What the agent should know before choosing a step: unfinished sign-ups and how many
+    posts and emails are left today. Shown at the top of ``cashmaxx_ledger``."""
+    guard = request.app[GUARD_KEY]
+    open_accounts = [a for a in await guard.store.accounts()
+                     if a["status"] in ("creating", "blocked")]
+    social_used = await guard.integrations.used_today("social")
+    email_used = await guard.integrations.used_today("email")
+    email_cap, _ = guard.integrations.email_cap()
+    s = guard.settings
+    return web.json_response({
+        "open_accounts": open_accounts,
+        "social": {"used": social_used, "cap": s.social_daily_cap,
+                   "left": max(0, s.social_daily_cap - social_used)},
+        "email": {"used": email_used, "cap": email_cap, "left": max(0, email_cap - email_used)},
+    })
+
+
 # --- local compute and heartbeat scorecards ---------------------------------------------------
 MAX_TOKENS_PER_REPORT = 10**10
 REFUSAL_EVENTS = frozenset({"email_refused", "social_refused", "account_refused"})
@@ -1228,6 +1247,7 @@ def create_app(
     app.router.add_post("/runs/heartbeat", record_run)
     app.router.add_get("/runs", list_runs)
     app.router.add_get("/identity", get_identity)
+    app.router.add_get("/agent/todo", agent_todo)
     app.router.add_post("/identity", set_identity)
     app.router.add_get("/accounts", list_accounts)
     app.router.add_get("/accounts/check", check_account_site)

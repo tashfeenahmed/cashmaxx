@@ -3,6 +3,7 @@
 Cashmaxx money loop. Take ONE small step per run. Each run has a limited number of tool rounds and then must report, so update `cashmaxx/experiments.md` as you go. The rules are in RULES.md; the method is in the cashmaxx-core skill.
 
 - Check the state: call `cashmaxx_ledger` (window 7d) and `cashmaxx_wallet`. Their first line is today's date; use it for every log entry and deadline. If the guard is unreachable or Cashmaxx is frozen, do no money work: say so in one line and stop.
+- The ledger's first lines list unfinished sign-ups and the posts and emails left today. Finish an unfinished sign-up before anything else, and never plan or draft posts or emails for a channel with none left today.
 - If an earlier run left a payment pending, check it with `cashmaxx_payment_status`. Never send it again.
 - Open `cashmaxx/experiments.md`. Continue the active experiment. If there is none, or the active one hit its kill criteria, pick ONE new experiment from an enabled earning skill ({{ earning_methods_text }}) and write it down first, before doing any work on it: hypothesis, first step, cost ceiling, success and kill criteria, and a deadline.
 - Do exactly one concrete step that moves that experiment forward. Prefer steps that cost nothing. Spend only when the expected return clearly beats the cost.

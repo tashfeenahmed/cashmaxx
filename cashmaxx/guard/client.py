@@ -195,6 +195,9 @@ class GuardClient:
     async def email_message(self, message_id: str) -> JSON:
         return await self._request("GET", f"/email/messages/{quote(message_id, safe='')}")
 
+    async def todo(self) -> JSON:
+        return await self._request("GET", "/agent/todo")
+
     async def identity(self) -> JSON:
         return await self._request("GET", "/identity")
 
