@@ -6,7 +6,11 @@ import errno
 import os
 import sys
 from pathlib import Path
-from unittest.mock import call, patch
+
+# Not ``from unittest.mock import call``: pytest unwraps module attributes while collecting,
+# and ``call.__wrapped__`` returns a new ``call`` forever, which exhausts memory.
+from unittest import mock
+from unittest.mock import patch
 
 import pytest
 
@@ -77,7 +81,7 @@ class TestSaveFsync:
 
         assert manager._get_session_path(session.key).exists()
         open_dir.assert_called_once_with(str(manager.sessions_dir), os.O_RDONLY)
-        assert close_dir.call_args_list.count(call(directory_fd)) == 1
+        assert close_dir.call_args_list.count(mock.call(directory_fd)) == 1
 
     def test_save_propagates_other_directory_fsync_errors(
         self, manager: SessionManager
@@ -97,7 +101,7 @@ class TestSaveFsync:
         ):
             manager.save(session, fsync=True)
 
-        assert close_dir.call_args_list.count(call(directory_fd)) == 1
+        assert close_dir.call_args_list.count(mock.call(directory_fd)) == 1
 
 
 class TestFlushAll:

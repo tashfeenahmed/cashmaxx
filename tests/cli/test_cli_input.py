@@ -1,6 +1,10 @@
 from contextlib import nullcontext
 from io import StringIO
-from unittest.mock import AsyncMock, MagicMock, call, patch
+
+# Not ``from unittest.mock import call``: pytest unwraps module attributes while collecting,
+# and ``call.__wrapped__`` returns a new ``call`` forever, which exhausts memory.
+from unittest import mock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prompt_toolkit.formatted_text import HTML
@@ -157,10 +161,10 @@ def test_thinking_spinner_pause_stops_and_restarts():
             pass
 
     assert spinner.method_calls == [
-        call.start(),
-        call.stop(),
-        call.start(),
-        call.stop(),
+        mock.call.start(),
+        mock.call.stop(),
+        mock.call.start(),
+        mock.call.stop(),
     ]
 
 

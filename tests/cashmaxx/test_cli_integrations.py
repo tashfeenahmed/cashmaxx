@@ -97,6 +97,14 @@ def _servers(cfg: Path) -> dict[str, Any]:
     return json.loads(cfg.read_text()).get("tools", {}).get("mcpServers", {})
 
 
+
+def _why(result: Any) -> str:
+    """Output plus the traceback, so a failure on CI says where it came from."""
+    import traceback
+
+    exc = "".join(traceback.format_exception(*result.exc_info)) if result.exc_info else ""
+    return f"{result.output}\n{exc}"
+
 def test_help_lists_integration_commands() -> None:
     result = runner.invoke(cli.main, ["--help"])
     for cmd in ("integrations", "connect", "disconnect", "test"):
@@ -106,7 +114,7 @@ def test_help_lists_integration_commands() -> None:
 def test_integrations_agent_scope(env: tuple[Guard, Path, Path]) -> None:
     guard, cfg, _ = env
     result = runner.invoke(cli.main, ["integrations", "-c", str(cfg)])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     rows = {line.split("│")[1].strip(): line for line in result.output.splitlines()
             if line.count("│") >= 5}
     assert "yes" in rows["openrouter"] and "no" in rows["gmail"]
@@ -119,7 +127,7 @@ def test_integrations_agent_scope(env: tuple[Guard, Path, Path]) -> None:
 def test_integrations_owner_view_shows_last_test(env: tuple[Guard, Path, Path]) -> None:
     guard, cfg, _ = env
     result = runner.invoke(cli.main, ["integrations", "-c", str(cfg), "--pin", "123456"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     assert "ok: key works" in result.output
     listing = guard.requests[-1]
     assert listing.headers["x-cashmaxx-owner"] == "sess" and "authorization" not in listing.headers
@@ -136,7 +144,7 @@ def test_connect_gmail_updates_tests_and_sets_provider(env: tuple[Guard, Path, P
     # address, app password, PIN, use as email provider
     result = runner.invoke(cli.main, ["connect", "gmail", "-c", str(cfg)],
                            input="agent@example.com\napppassword16chr\n123456\ny\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     put = next(r for r in guard.requests if r.method == "PUT")
     assert put.url.path == "/integrations/gmail"
     assert json.loads(put.content) == {"fields": {"address": "agent@example.com",
@@ -157,7 +165,7 @@ def test_connect_existing_keeps_secrets_on_empty(env: tuple[Guard, Path, Path]) 
     guard.connected["gmail"] = True
     result = runner.invoke(cli.main, ["connect", "gmail", "-c", str(cfg), "--pin", "123456"],
                            input="\n\nn\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     assert "leave empty to keep" in result.output
     put = next(r for r in guard.requests if r.method == "PUT")
     assert json.loads(put.content) == {"fields": {"appPassword": ""}}
@@ -168,7 +176,7 @@ def test_connect_required_field_reprompts(env: tuple[Guard, Path, Path]) -> None
     guard, cfg, _ = env
     result = runner.invoke(cli.main, ["connect", "gmail", "-c", str(cfg), "--pin", "123456"],
                            input="\nagent@example.com\n\npw\nn\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     put = next(r for r in guard.requests if r.method == "PUT")
     assert json.loads(put.content)["fields"] == {"address": "agent@example.com", "appPassword": "pw"}
 
@@ -178,7 +186,7 @@ def test_connect_hosting_offers_hosting_enabled(env: tuple[Guard, Path, Path]) -
     # provider select (quick tunnel skips the token), PIN, turn hosting on
     result = runner.invoke(cli.main, ["connect", "hosting", "-c", str(cfg)],
                            input="cloudflare_quick\n123456\ny\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     put = next(r for r in guard.requests if r.method == "PUT")
     assert json.loads(put.content) == {"fields": {"provider": "cloudflare_quick"}}
     patch = next(r for r in guard.requests if r.method == "PATCH")
@@ -189,7 +197,7 @@ def test_connect_social_mentions_cap(env: tuple[Guard, Path, Path]) -> None:
     _, cfg, _ = env
     result = runner.invoke(cli.main, ["connect", "bluesky", "-c", str(cfg), "--pin", "123456"],
                            input="me.bsky.social\napp-pw\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     assert "socialDailyCap" in result.output
 
 
@@ -214,7 +222,7 @@ def test_connect_agent_kind_writes_nanobot_config(env: tuple[Guard, Path, Path])
     guard, cfg, _ = env
     result = runner.invoke(cli.main, ["connect", "github", "-c", str(cfg)],
                            input="github_pat_123\n123456\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     assert ("GET", "/owner/check") in guard.calls()
     assert not any(r.method == "PUT" for r in guard.requests)
     server = _servers(cfg)["github"]
@@ -227,7 +235,7 @@ def test_connect_agent_kind_browser_uses_own_profile(env: tuple[Guard, Path, Pat
     _, cfg, ws = env
     result = runner.invoke(cli.main, ["connect", "browser", "-c", str(cfg), "--pin", "123456"],
                            input="playwright\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     args = _servers(cfg)["playwright"]["args"]
     assert str(ws / "browser-profile") in args
 
@@ -245,7 +253,7 @@ def test_disconnect_guard_kind(env: tuple[Guard, Path, Path]) -> None:
     guard, cfg, _ = env
     guard.connected["gmail"] = True
     result = runner.invoke(cli.main, ["disconnect", "gmail", "-c", str(cfg)], input="y\n123456\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     assert ("DELETE", "/integrations/gmail") in guard.calls()
 
 
@@ -262,7 +270,7 @@ def test_disconnect_agent_kind(env: tuple[Guard, Path, Path]) -> None:
     assert "github" in _servers(cfg)
     result = runner.invoke(cli.main, ["disconnect", "github", "-c", str(cfg), "--pin", "123456",
                                       "--yes"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, _why(result)
     assert "github" not in _servers(cfg)
     assert guard.calls().count(("GET", "/owner/check")) == 2
 
@@ -283,4 +291,4 @@ def test_test_agent_kind_checks_local_config(env: tuple[Guard, Path, Path]) -> N
     runner.invoke(cli.main, ["connect", "search", "-c", str(cfg), "--pin", "123456"],
                   input="exa\n\n")
     result = runner.invoke(cli.main, ["test", "search", "-c", str(cfg)])
-    assert result.exit_code == 0 and "'exa'" in result.output
+    assert result.exit_code == 0 and "'exa'" in result.output, _why(result)
