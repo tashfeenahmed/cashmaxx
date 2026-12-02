@@ -62,3 +62,17 @@ async def test_account_check_list_update_login(fake_guard: FakeGuard) -> None:
     assert "2FA code: 123456" in await t.AccountTool().execute(action="login",
                                                                account_id="acct_1")
     assert _is_error(await t.AccountTool().execute(action="update", account_id="acct_1"))
+
+
+async def test_ledger_starts_with_the_todo(fake_guard: FakeGuard) -> None:
+    fake_guard.set("GET", "/ledger", {"income": "0", "costs": "0", "net": "0", "entries": []})
+    fake_guard.set("GET", "/agent/todo", {
+        "open_accounts": [{"id": "acct_1", "site": "bsky.app", "username": "a",
+                           "status": "creating", "ts": "2026-12-01T22:58:27Z"},
+                          {"id": "acct_2", "site": "payhip.com", "status": "blocked",
+                           "note": "needs captcha"}],
+        "social": {"used": 3, "cap": 3, "left": 0}, "email": {"used": 0, "cap": 20, "left": 20}})
+    out = await t.LedgerTool().execute(window="7d")
+    assert "UNFINISHED SIGN-UP: bsky.app" in out and "Waiting for the owner: payhip.com" in out
+    assert "Social posts left today: 0 of 3. None left" in out
+    assert "Email recipients left today: 20 of 20." in out

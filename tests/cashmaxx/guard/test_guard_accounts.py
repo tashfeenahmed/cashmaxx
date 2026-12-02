@@ -200,3 +200,17 @@ async def test_test_mode_reads_the_real_agentmail_inbox(make_env: EnvFactory) ->
                                                      "text": "t", "idempotency_key": "k"})
     assert status == 200 and not any("send" in c.url.path for c in router.calls)
     assert sent["status"] == "sent"
+
+
+async def test_agent_todo_lists_open_signups_and_outreach_left(make_env: EnvFactory) -> None:
+    env = await _ready(make_env, social_daily_cap=1)
+    _, made = await _post(env, "/accounts", {"site": "gumroad.com", "purpose": "x"})
+    await _post(env, "/social/post", {"platform": "bluesky", "text": "hi",
+                                      "idempotency_key": "p1"})
+    todo = await (await env.client.get("/agent/todo", headers=env.agent)).json()
+    assert [a["id"] for a in todo["open_accounts"]] == [made["account_id"]]
+    assert todo["social"] == {"used": 1, "cap": 1, "left": 0}
+    assert todo["email"]["left"] == todo["email"]["cap"]
+    await _post(env, f"/accounts/{made['account_id']}", {"status": "active"})
+    todo = await (await env.client.get("/agent/todo", headers=env.agent)).json()
+    assert todo["open_accounts"] == []

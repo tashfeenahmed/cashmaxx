@@ -352,6 +352,9 @@ class IntegrationsService:
             cap = min(cap, warm_cap)
         return cap, {"on": s.email_warmup, "day": day, "cap": warm_cap}
 
+    async def used_today(self, channel: Literal["email", "social"]) -> int:
+        return await self._used_today(channel)
+
     async def _used_today(self, channel: Literal["email", "social"]) -> int:
         return await self.host.store.count_outbound(channel, _day_start(self.host.now()))
 

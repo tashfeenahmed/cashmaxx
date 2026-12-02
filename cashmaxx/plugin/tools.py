@@ -368,6 +368,29 @@ class X402FetchTool(_CashmaxxTool):
         )
 
 
+def todo_lines(todo: JSON) -> list[str]:
+    """Unfinished sign-ups first, then today's outreach left (so capped channels are skipped)."""
+    lines: list[str] = []
+    for a in cast(list[dict[str, Any]], todo.get("open_accounts") or []):
+        if a.get("status") == "creating":
+            lines.append(
+                f"UNFINISHED SIGN-UP: {a.get('site')} as {a.get('username')} ({a.get('id')}), "
+                f"started {str(a.get('ts', ''))[:16].replace('T', ' ')}. Finish it this run "
+                "(cashmaxx_account action=login for the details), or mark it with "
+                "action=update needs=... or status=failed.")
+        else:
+            lines.append(f"Waiting for the owner: {a.get('site')} ({a.get('note') or 'blocked'})."
+                         " Don't retry it; work on something else.")
+    for channel, label in (("social", "Social posts"), ("email", "Email recipients")):
+        raw: object = todo.get(channel)
+        if isinstance(raw, dict):
+            info = cast(dict[str, Any], raw)
+            left = info.get("left", 0)
+            extra = (" None left: don't plan or draft more today." if left == 0 else "")
+            lines.append(f"{label} left today: {left} of {info.get('cap')}.{extra}")
+    return lines
+
+
 @tool_parameters(
     tool_parameters_schema(
         window=StringSchema("Time window", enum=("7d", "30d", "all")),
@@ -390,6 +413,7 @@ class LedgerTool(_CashmaxxTool):
         return True
 
     async def execute(self, window: str = "7d", **kwargs: Any) -> str:
+        todo = await self._call(lambda c: c.todo())
         res = await self._call(lambda c: c.ledger(window))  # type: ignore[arg-type]
         if isinstance(res, ToolResult):
             return res
@@ -402,8 +426,9 @@ class LedgerTool(_CashmaxxTool):
             "net": res.get("net"),
             "by_category": res.get("by_category"),
         }
-        return (f"{now_line()}\n" + _compact(summary) + "\nrecent: "
-                + _compact({"entries": recent}))
+        lines = todo_lines(todo) if not isinstance(todo, ToolResult) else []
+        return (f"{now_line()}\n" + "".join(f"{line}\n" for line in lines)
+                + _compact(summary) + "\nrecent: " + _compact({"entries": recent}))
 
 
 @tool_parameters(
