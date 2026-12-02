@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 from pydantic.alias_generators import to_camel
 
 from cashmaxx import __version__
+from cashmaxx.accounts_policy import policy_for
 from cashmaxx.config import (
     CashmaxxSettings,
     GuardConfig,
@@ -1051,7 +1053,11 @@ async def agent_todo(request: web.Request) -> web.Response:
     """What the agent should know before choosing a step: unfinished sign-ups and how many
     posts and emails are left today. Shown at the top of ``cashmaxx_ledger``."""
     guard = request.app[GUARD_KEY]
-    open_accounts = [a for a in await guard.store.accounts()
+    logins = Counter(str(ev.data.get("account_id"))
+                     for ev in await guard.store.events_of_type("account_login"))
+    open_accounts = [a | {"verdict": policy_for(a["site"]).verdict,
+                          "login_attempts": logins.get(a["id"], 0)}
+                     for a in await guard.store.accounts()
                      if a["status"] in ("creating", "blocked")]
     social_used = await guard.integrations.used_today("social")
     email_used = await guard.integrations.used_today("email")

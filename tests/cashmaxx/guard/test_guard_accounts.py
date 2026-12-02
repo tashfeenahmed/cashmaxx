@@ -210,6 +210,10 @@ async def test_agent_todo_lists_open_signups_and_outreach_left(make_env: EnvFact
                                       "idempotency_key": "p1"})
     todo = await (await env.client.get("/agent/todo", headers=env.agent)).json()
     assert [a["id"] for a in todo["open_accounts"]] == [made["account_id"]]
+    assert todo["open_accounts"][0]["verdict"] == "ok"
+    await env.client.get(f"/accounts/{made['account_id']}/login", headers=env.agent)
+    todo = await (await env.client.get("/agent/todo", headers=env.agent)).json()
+    assert todo["open_accounts"][0]["login_attempts"] == 1
     assert todo["social"] == {"used": 1, "cap": 1, "left": 0}
     assert todo["email"]["left"] == todo["email"]["cap"]
     await _post(env, f"/accounts/{made['account_id']}", {"status": "active"})
