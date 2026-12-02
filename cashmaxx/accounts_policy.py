@@ -30,9 +30,10 @@ class SitePolicy:
 
 
 _POLICIES: tuple[SitePolicy, ...] = (
-    SitePolicy("bsky.app", "ok",
-               "Bots are allowed. Set the 'bot' self-label on the profile, say in the bio that "
-               "an AI agent runs it, and only reply when someone tags you.",
+    SitePolicy("bsky.app", "owner_only",
+               "Bluesky (bsky.social) needs a phone number and SMS code for every new account, "
+               "and the agent has no phone. The owner can make the account by hand and connect "
+               "it as an integration; then use cashmaxx_social_post.",
                "https://bsky.social/about/support/community-guidelines"),
     SitePolicy("gumroad.com", "ok",
                "No ban on agent sign-ups found. No false identity; one account per real brand. "

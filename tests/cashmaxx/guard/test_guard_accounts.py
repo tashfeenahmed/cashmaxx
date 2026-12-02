@@ -34,6 +34,7 @@ def test_policy_table() -> None:
     assert normalize_site("https://www.Gumroad.com/l/x") == "gumroad.com"
     assert normalize_site("not a site") == ""
     assert policy_for("app.gumroad.com").verdict == "ok"
+    assert policy_for("bsky.app").verdict == "owner_only"  # phone check for every account
     assert policy_for("github.com").verdict == "owner_only"
     assert policy_for("old.reddit.com").verdict == "owner_only"
     assert policy_for("example.org").verdict == "unknown"

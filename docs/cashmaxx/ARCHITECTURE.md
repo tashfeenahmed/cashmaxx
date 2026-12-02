@@ -295,7 +295,7 @@ enough to confirm sign-ups. If it fails, test mode falls back to a simulated add
 | `GET /accounts` | agent, owner | identity + accounts, never secrets |
 
 Refusals: `no_identity` 409, `account_not_allowed` 403 (`owner_only` sites: their terms ban
-agent or automated accounts, e.g. GitHub, X, Reddit, Product Hunt, Etsy), `terms_needed` 422 (a
+agent or automated accounts, e.g. GitHub, X, Reddit, Product Hunt, Etsy, or need a phone check, e.g. Bluesky), `terms_needed` 422 (a
 site not in the list without `terms_url` + `terms_note`), `account_exists` 409 (one per site),
 `account_cap` 429 (`accountDailyCap`, default 3; `accountTotalCap`, default 25), `signups_off`
 403 (daily cap 0), `frozen` 423. Refusals are `account_refused` events and count in scorecards.
